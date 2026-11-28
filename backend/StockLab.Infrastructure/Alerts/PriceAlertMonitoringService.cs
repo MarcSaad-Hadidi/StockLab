@@ -11,6 +11,7 @@ public sealed class PriceAlertMonitoringService(
     StockLabDbContext dbContext,
     IMarketDataProvider marketDataProvider,
     PriceAlertMonitoringBudget budget,
+    TimeProvider timeProvider,
     ILogger<PriceAlertMonitoringService> logger) : IPriceAlertMonitoringService
 {
     public async Task<PriceAlertMonitoringResult> RunOnceAsync(CancellationToken cancellationToken = default)
@@ -19,7 +20,8 @@ public sealed class PriceAlertMonitoringService(
             .Where(alert => alert.Status == "Active")
             .Select(alert => new
             {
-                alert.Id, alert.UserId, alert.Symbol, alert.Currency, alert.Condition, alert.TargetPrice
+                alert.Id, alert.UserId, alert.Symbol, alert.Currency, alert.Condition, alert.TargetPrice,
+                alert.UpdatedAtUtc, alert.Version
             })
             .ToArrayAsync(cancellationToken);
         var groups = alerts.GroupBy(alert => alert.Symbol, StringComparer.Ordinal).ToArray();
@@ -67,6 +69,13 @@ public sealed class PriceAlertMonitoringService(
             }
 
             quoteCount++;
+            if (!PriceAlertValidation.TryNormalizePrice(quote.Price, out var triggerPrice))
+            {
+                logger.LogWarning("Price alert quote price out of range for {Symbol}; skipping the symbol.", logSymbol);
+                continue;
+            }
+
+            var detectedAtUtc = timeProvider.GetUtcNow().UtcDateTime;
             var currencyMismatchCount = 0;
             foreach (var alert in group)
             {
@@ -78,15 +87,25 @@ public sealed class PriceAlertMonitoringService(
 
                 var conditionReached = alert.Condition switch
                 {
-                    "Above" => quote.Price > alert.TargetPrice,
-                    "Below" => quote.Price < alert.TargetPrice,
+                    "Above" => triggerPrice > alert.TargetPrice,
+                    "Below" => triggerPrice < alert.TargetPrice,
                     _ => false
                 };
-                if (conditionReached)
-                {
+                if (!conditionReached) continue;
+
+                // The observed quote can predate the alert. Record when this cycle applied the condition.
+                var triggeredAtUtc = detectedAtUtc < alert.UpdatedAtUtc ? alert.UpdatedAtUtc : detectedAtUtc;
+                // A state change or edit since the read invalidates this evaluation, even if the alert is active again.
+                var written = await dbContext.PriceAlerts
+                    .Where(current => current.Id == alert.Id && current.Status == "Active" && current.Version == alert.Version)
+                    .ExecuteUpdateAsync(setters => setters
+                        .SetProperty(current => current.Status, "Triggered")
+                        .SetProperty(current => current.TriggeredPrice, triggerPrice)
+                        .SetProperty(current => current.TriggeredAtUtc, triggeredAtUtc)
+                        .SetProperty(current => current.UpdatedAtUtc, triggeredAtUtc), cancellationToken);
+                if (written == 1)
                     matches.Add(new PriceAlertMatch(alert.Id, alert.UserId, alert.Symbol, alert.Currency,
                         alert.Condition, alert.TargetPrice, quote.Price, quote.AsOfUtc));
-                }
             }
 
             if (currencyMismatchCount > 0)
@@ -98,7 +117,7 @@ public sealed class PriceAlertMonitoringService(
 
         var result = new PriceAlertMonitoringResult(alerts.Length, groups.Length, quoteCount, failedQuoteCount, matches.AsReadOnly(), deferredSymbolCount);
         logger.LogInformation(
-            "Price alert monitoring: {ActiveAlertCount} active alerts, {DistinctSymbolCount} distinct symbols, {QuoteCount} quotes retrieved, {MatchCount} matches, {FailedQuoteCount} failures, {DeferredSymbolCount} symbols deferred by the daily budget.",
+            "Price alert monitoring: {ActiveAlertCount} active alerts, {DistinctSymbolCount} distinct symbols, {QuoteCount} quotes retrieved, {MatchCount} triggers recorded, {FailedQuoteCount} failures, {DeferredSymbolCount} symbols deferred by the daily budget.",
             result.ActiveAlertCount, result.DistinctSymbolCount, result.QuoteCount, result.Matches.Count, result.FailedQuoteCount, result.DeferredSymbolCount);
         return result;
     }

@@ -14,7 +14,10 @@ public sealed class PriceAlertMonitoringWorker(
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        using var timer = new PeriodicTimer(options.Value.Interval, timeProvider);
+        var monitoring = options.Value;
+        if (!monitoring.Enabled) return;
+
+        using var timer = new PeriodicTimer(monitoring.Interval, timeProvider);
         try
         {
             while (await timer.WaitForNextTickAsync(stoppingToken))

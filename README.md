@@ -44,7 +44,7 @@ Le produit aide l’utilisateur à explorer les données de marché et à s’ex
 | Trading personnel | Ordres BUY/SELL `market` et `limit`, contrôles de cash/positions, confirmation, déduplication par `orderId`, persistance transactionnelle et gestion des changements de session. |
 | Dashboard, Portfolio, Transactions | Données du compte, valorisation actuelle avec cotations, observations de performance personnelles persistées, transactions récentes et historique filtré/paginé. Chargement, absence de données et erreurs restent des états distincts. |
 | Watchlist | API et intégration frontend livrées. |
-| Alertes de prix | Gestion des alertes depuis l’interface et surveillance des seuils livrées. L’enregistrement automatique des déclenchements reste suivi dans #43. |
+| Alertes de prix | Gestion depuis l’interface, surveillance des seuils et enregistrement automatique du prix et de la date du déclenchement. |
 | AI Trader backend | Portefeuille système indépendant, Risk Manager, exécution simulée, historiques persistés et calcul des métriques. Treize endpoints GET protégés, capture périodique optionnelle et contexte historique des trades/modèles ; aucune route d’exécution. |
 | AI Trader frontend | Sept sections connectées aux API de lecture (#59/#241), avec états de chargement, erreurs, données indisponibles et rafraîchissement manuel. Le résumé Dashboard (#251) lit les performances réelles et se réactualise au retour sur la page. Les services et exports privés doivent être configurés. |
 | ML | Ingestion/nettoyage/features, régression logistique et Random Forest, évaluation, signaux BUY/SELL/HOLD avec confiance, backtesting et comparaison Buy & Hold livrés. |
@@ -101,14 +101,18 @@ défaut. `PriceAlertMonitoring:Interval` configure l'intervalle (par exemple
 
 - Au plus une quote par symbole et par cycle, partagée entre tous les utilisateurs
   et toutes les conditions, via le pipeline de cache, déduplication et limitation du débit.
-- `Above` compare strictement `prix > cible`; `Below` compare strictement `prix < cible`.
-  L'égalité ne produit aucun match; les devises doivent correspondre.
+- `Above` exige un prix strictement supérieur à la cible et `Below` un prix
+  strictement inférieur. Le cours est arrondi à quatre décimales, comme le
+  seuil et le prix enregistré. Les devises doivent correspondre.
 - Le worker attend le premier intervalle, crée un scope par cycle et ne lance
   jamais deux cycles simultanément. Les quotes manquantes ou en erreur sont isolées par symbole.
-- #42 retourne des `PriceAlertMatch` avec l'heure d'observation de la quote et
-  ne persiste pas encore `Triggered`. La mutation atomique appartient à #43.
+- Le passage à `Triggered` enregistre le prix et la date UTC du déclenchement
+  en une seule mise à jour. La version de la ligne empêche deux cycles
+  d'enregistrer le même déclenchement ou d'appliquer un seuil modifié entre-temps.
 
-Le fournisseur `Mock` reste le défaut hors ligne en Development. Avec un fournisseur externe,
+Le fournisseur `Mock` reste le défaut hors ligne en Development. Pour tester
+les déclenchements avec ces cours, activez `MarketData:AllowSimulatedData=true`
+sur une base isolée. Avec un fournisseur externe,
 `PriceAlertMonitoring:DailyQuoteBudget` limite le monitoring à 200 lookups par jour
 UTC par défaut, tous utilisateurs et symboles confondus. Après épuisement, les
 symboles restants sont reportés au prochain jour UTC, en reprenant après le dernier
@@ -452,7 +456,7 @@ Ne poussez pas directement vers main ou develop. Gardez les changements liés à
 
 ## Limites et feuille de route
 
-- Persister le déclenchement des alertes (#43) et compléter les tests dédiés watchlist/alertes (#89).
+- Compléter les tests dédiés watchlist/alertes (#89).
 - Déployer les commandes d’inférence (#257) et de risque/exécution simulée (#258), puis compléter la synchronisation des données et exports, la planification périodique et les captures de performance (#259). Un bot autonome opérationnel reste à déployer.
 - Intégrer les événements de domaine/Azure Service Bus et les tâches AWS SQS/Lambda. Le stockage S3 des modèles est déjà disponible ; les autres usages cloud et leur exploitation doivent être traités séparément.
 - Lever, si nécessaire, le plafond de vingt cotations de la page Portfolio. Au-delà, ses agrégats de marché restent indisponibles ; les positions et les montants comptables restent consultables.

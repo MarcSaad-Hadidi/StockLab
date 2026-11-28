@@ -333,8 +333,6 @@ operational verification; Vite startup does not commission an autonomous bot.
 
 ## Remaining integrations
 
-- The Alerts page shows trigger details saved by the backend. Recording triggers
-  automatically from monitoring is tracked in [#43](https://github.com/MarcSaad-Hadidi/StockLab/issues/43).
 - Google sign-in requires the backend Google OAuth configuration and an authorized
   page origin. Password recovery requires the backend SMTP configuration described
   above.
