@@ -20,16 +20,18 @@ public static class PriceAlertValidation
         throw new ArgumentException("Condition must be Above or Below.", nameof(condition));
     }
 
-    public static bool IsValidTargetPrice(decimal targetPrice)
+    public static bool TryNormalizePrice(decimal price, out decimal normalized)
     {
-        var rounded = decimal.Round(targetPrice, 4, MidpointRounding.AwayFromZero);
-        return rounded > 0m && rounded <= MaximumPrice;
+        normalized = decimal.Round(price, 4, MidpointRounding.AwayFromZero);
+        return normalized > 0m && normalized <= MaximumPrice;
     }
+
+    public static bool IsValidTargetPrice(decimal targetPrice) => TryNormalizePrice(targetPrice, out _);
 
     public static decimal NormalizeTargetPrice(decimal targetPrice)
     {
-        if (!IsValidTargetPrice(targetPrice))
+        if (!TryNormalizePrice(targetPrice, out var normalized))
             throw new ArgumentOutOfRangeException(nameof(targetPrice), "TargetPrice must remain positive and fit decimal(19,4) after rounding.");
-        return decimal.Round(targetPrice, 4, MidpointRounding.AwayFromZero);
+        return normalized;
     }
 }

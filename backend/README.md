@@ -1195,8 +1195,9 @@ Authorization: Bearer <token>
 EF uses the existing SQL Server rowversion for writes. A concurrent change that conflicts
 with an update, status change or delete returns `409 alert_update_conflict`.
 The frontend uses these routes for its alert list and management form.
-The periodic monitoring service (#42) identifies matches. Recording the resulting
-triggers is tracked in #43.
+The periodic monitoring service records the trigger price and UTC timestamp for
+matching alerts. The existing list endpoint returns these fields for the Triggered
+view.
 
 `PriceAlertsApiTests` exercises real JWT authentication and relational SQLite
 persistence, validation, user isolation, lifecycle, application restart, terminal
@@ -1209,6 +1210,8 @@ logs in through the API, runs create/list/update/disable/restart/list/delete, an
 checks persisted SQL fields and real generated rowversion conflicts. Its cleanup
 removes only the users, portfolios, and alerts created by that test fixture in
 explicit-connection mode; LocalDB mode deletes only its generated database.
+Monitoring tests for overlapping cycles and edits during a quote lookup run only
+against a disposable LocalDB database.
 
 ```powershell
 # Supply STOCKLAB_PRICE_ALERTS_SQL_CONNECTION securely in the local process first.
@@ -2247,7 +2250,7 @@ filters headlines for the selected company identity. Article bodies are not copi
 Logos in the frontend now use the free Elbstream CDN with required attribution;
 Alpha logo endpoints remain available but are not called by StockLogo.
 
-## Price alert monitoring (#42)
+## Price alert monitoring and triggering
 
 `AddPriceAlertMonitoring` registers a scoped `IPriceAlertMonitoringService` and a
 hosted worker. The worker waits for its first `PeriodicTimer` tick, creates an async
@@ -2263,15 +2266,19 @@ means no quote calls. Lookups are sequential. Missing quotes and provider errors
 skip their symbol; currency mismatches skip the affected rules with one warning
 per symbol. Warning symbols replace control characters and Unicode line/paragraph
 separators with `?`, preserving the original identifiers for quotes and matches.
-Prices remain `decimal`; Above uses strict `>` and Below strict `<`.
-Equality never matches.
+Prices remain `decimal`. The monitor rounds the observed price to four decimals
+away from zero at the midpoint, matching the precision of both the threshold and
+the stored trigger price. Above uses strict `>` and Below strict `<`.
+The monitor skips prices that cannot be stored as a positive `decimal(19,4)`.
 
 `PriceAlertMonitoring:Interval` defaults to `00:01:00` and can also be supplied as
 `PriceAlertMonitoring__Interval`. Startup validation requires a timer-supported
 interval of 1..4294967294 milliseconds. Configuration changes require a restart.
 With an external terminal, active rules can consume provider quota each cycle;
-the existing cache and limiter still apply. Development explicitly selects `Mock`;
-the base/default production configuration selects `TwelveData`.
+the existing cache and limiter still apply. The default production configuration
+selects `TwelveData`. Development selects `Mock`. To run the worker with
+simulated quotes, explicitly set `MarketData:AllowSimulatedData=true` on a
+disposable test database.
 
 `PriceAlertMonitoring:DailyQuoteBudget` defaults to 200 and must be positive at
 startup. It caps **all monitoring quote lookups per UTC day**, shared across users,
@@ -2290,22 +2297,26 @@ in memory per backend instance; restarting resets it, and other instances or
 clients can spend the provider's quota independently. It is not an account-wide
 provider quota ledger. Rules remain Active while their evaluation is deferred.
 
-`RunOnceAsync` returns `PriceAlertMonitoringResult` and `PriceAlertMatch` values
-for #43 to consume. `ObservedAtUtc` comes from `StockQuote.AsOfUtc`. No alert is
-updated: Status, TriggeredPrice, TriggeredAtUtc, UpdatedAtUtc and rowversion remain
-unchanged. No migrations, HTTP endpoints or frontend changes are introduced.
+`RunOnceAsync` atomically sets `Status` to Triggered and writes `TriggeredPrice`,
+`TriggeredAtUtc` and `UpdatedAtUtc` when the row is still Active and its SQL
+Server rowversion matches the version read before the lookup. An overlapping
+cycle, edit, deactivation or deletion can invalidate the write. The cycle then
+continues with other alerts. Trigger dates use the cycle clock in UTC, with the
+previous update time as a lower bound to handle backward clock corrections.
+Results include only successfully recorded triggers. Each match retains the raw
+quote and its separate `StockQuote.AsOfUtc` observation timestamp.
 
 One Information summary is emitted per completed cycle: active alerts, distinct
-symbols, non-null quotes retrieved, matches, failures and deferred symbols. `QuoteCount` counts
+symbols, non-null quotes retrieved, triggers recorded, failures and deferred symbols. `QuoteCount` counts
 non-null quotes; `FailedQuoteCount` counts null or failed lookups. Their sum is the
 number of symbol lookups; adding `DeferredSymbolCount` gives the distinct-symbol
 count for the cycle. Deferred symbols are not quote failures. A currency mismatch
 still counts as a retrieved quote.
 
 The offline API-host smoke test seeds AAPL Above, AAPL Below and MSFT Above,
-uses the real configured Mock pipeline with a temporary SQLite database, and
-advances a test clock by one interval. It verifies the worker's summary contains
-3 active alerts, 2 distinct symbols and 2 quotes, and that all alerts stay Active:
+uses the configured Mock pipeline with an explicit simulation setting on a
+temporary SQLite database, and advances a test clock. It verifies that the first
+cycle records all matches within budget and the next cycle skips them:
 
 ```powershell
 dotnet test backend/StockLab.sln --filter FullyQualifiedName~PriceAlertMonitoringCompositionTests

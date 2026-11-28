@@ -1,6 +1,13 @@
 using System.Net;
+using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
+using StockLab.Application.DTOs.MarketData;
+using StockLab.Application.Interfaces;
+using StockLab.Infrastructure.Alerts;
+using StockLab.Infrastructure.Persistence;
 using static StockLab.UnitTests.Api.PriceAlertsApiTests;
 
 namespace StockLab.UnitTests.Api;
@@ -36,6 +43,82 @@ public sealed class PriceAlertsSqlServerApiTests
         await VerifyPersistentLifecycleAsync(f);
     }
 
+    [LocalDbMonitoringFact]
+    public async Task Sql_overlapping_cycles_record_one_trigger_and_the_api_reads_it_after_restart()
+    {
+        await using var f = await PriceAlertsFixture.CreateAsync(localDb: true);
+        var id = await CreateAlertAsync(f, f.TokenA);
+        f.Clock.Now = f.Clock.Now.AddMinutes(1);
+        var bothReady = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var quoteRequests = 0;
+        async Task<StockQuote?> ReadQuote(string symbol, decimal price, CancellationToken cancellationToken)
+        {
+            if (Interlocked.Increment(ref quoteRequests) == 2) bothReady.SetResult();
+            await bothReady.Task.WaitAsync(TimeSpan.FromSeconds(15), cancellationToken);
+            return new StockQuote(symbol, "USD", price, null, null, null, f.Clock.Now.AddDays(-1));
+        }
+
+        await using var firstDb = f.CreateDbContext();
+        await using var secondDb = f.CreateDbContext();
+        var first = CreateMonitor(f, firstDb, (symbol, ct) => ReadQuote(symbol, 251.1234m, ct));
+        var second = CreateMonitor(f, secondDb, (symbol, ct) => ReadQuote(symbol, 252.5678m, ct));
+        var cycles = await Task.WhenAll(first.RunOnceAsync(), second.RunOnceAsync());
+
+        var winner = Assert.Single(cycles.SelectMany(cycle => cycle.Matches));
+        Assert.Equal(id, winner.AlertId);
+        Assert.Equal(f.Clock.Now.AddDays(-1), winner.ObservedAtUtc);
+        await f.RestartAsync();
+        var stored = Assert.Single(await GetAlertsAsync(f, f.TokenA));
+        Assert.Equal("Triggered", stored.GetProperty("status").GetString());
+        Assert.Equal(winner.ObservedPrice, stored.GetProperty("triggeredPrice").GetDecimal());
+        Assert.Equal(f.Clock.Now.UtcDateTime, stored.GetProperty("triggeredAtUtc").GetDateTime());
+        Assert.Equal(stored.GetProperty("triggeredAtUtc").GetString(), stored.GetProperty("updatedAtUtc").GetString());
+        Assert.Empty(await GetAlertsAsync(f, f.TokenB));
+        Assert.Empty((await first.RunOnceAsync()).Matches);
+        Assert.Equal(2, quoteRequests);
+    }
+
+    [LocalDbMonitoringFact]
+    public async Task Sql_an_edit_during_quote_lookup_invalidates_only_the_edited_alert()
+    {
+        await using var f = await PriceAlertsFixture.CreateAsync(localDb: true);
+        var editedId = await CreateAlertAsync(f, f.TokenA);
+        var unchangedId = await CreateAlertAsync(f, f.TokenB);
+        f.Clock.Now = f.Clock.Now.AddMinutes(1);
+        await using var db = f.CreateDbContext();
+        var monitor = CreateMonitor(f, db, async (symbol, _) =>
+        {
+            using var edit = await SendAsync(f.Client, "PUT", $"/api/alerts/{editedId}", f.TokenA,
+                """{"condition":"Above","targetPrice":270}""");
+            Assert.Equal(HttpStatusCode.OK, edit.StatusCode);
+            return new StockQuote(symbol, "USD", 260m, null, null, null, f.Clock.Now);
+        });
+
+        var result = await monitor.RunOnceAsync();
+
+        Assert.Equal(unchangedId, Assert.Single(result.Matches).AlertId);
+        var edited = Assert.Single(await GetAlertsAsync(f, f.TokenA));
+        Assert.Equal("Active", edited.GetProperty("status").GetString());
+        Assert.Equal(270m, edited.GetProperty("targetPrice").GetDecimal());
+        Assert.Equal(JsonValueKind.Null, edited.GetProperty("triggeredPrice").ValueKind);
+        var triggered = Assert.Single(await GetAlertsAsync(f, f.TokenB));
+        Assert.Equal("Triggered", triggered.GetProperty("status").GetString());
+        Assert.Equal(260m, triggered.GetProperty("triggeredPrice").GetDecimal());
+    }
+
+    private static PriceAlertMonitoringService CreateMonitor(
+        PriceAlertsFixture f, StockLabDbContext db,
+        Func<string, CancellationToken, Task<StockQuote?>> getQuote) =>
+        new(db, new TestQuoteProvider(getQuote), new PriceAlertMonitoringBudget(Options.Create(new PriceAlertMonitoringOptions()), f.Clock),
+            f.Clock, NullLogger<PriceAlertMonitoringService>.Instance);
+
+    private sealed class TestQuoteProvider(Func<string, CancellationToken, Task<StockQuote?>> getQuote) : IMarketDataProvider
+    {
+        public Task<StockQuote?> GetQuoteAsync(string symbol, CancellationToken cancellationToken = default) => getQuote(symbol, cancellationToken);
+        public Task<IReadOnlyList<StockSearchResult>> SearchStocksAsync(string query, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task<StockHistory?> GetHistoryAsync(StockHistoryRequest request, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+    }
+
     [SqlSmokeTheory]
     [InlineData("PUT", "")]
     [InlineData("POST", "/disable")]
@@ -68,6 +151,15 @@ public sealed class PriceAlertsSqlServerApiTests
         {
             if (!LocalDbEnabled && string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(ConnectionVariable)))
                 Skip = "Enable STOCKLAB_TEST_LOCALDB=1 on Windows or supply STOCKLAB_PRICE_ALERTS_SQL_CONNECTION.";
+        }
+    }
+
+    private sealed class LocalDbMonitoringFactAttribute : FactAttribute
+    {
+        public LocalDbMonitoringFactAttribute()
+        {
+            if (!LocalDbEnabled)
+                Skip = "Enable STOCKLAB_TEST_LOCALDB=1 on Windows to run with a disposable database.";
         }
     }
 

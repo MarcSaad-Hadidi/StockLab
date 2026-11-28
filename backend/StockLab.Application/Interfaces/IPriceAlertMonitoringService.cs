@@ -4,6 +4,6 @@ namespace StockLab.Application.Interfaces;
 
 public interface IPriceAlertMonitoringService
 {
-    /// <summary>Reads active alerts and evaluates at most one quote per symbol within the monitoring budget, without updating alert state.</summary>
+    /// <summary>Evaluates active alerts within the monitoring budget and records qualifying triggers once.</summary>
     Task<PriceAlertMonitoringResult> RunOnceAsync(CancellationToken cancellationToken = default);
 }

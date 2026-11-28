@@ -7,6 +7,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using StockLab.Application.Interfaces;
 using StockLab.Infrastructure.Alerts;
@@ -19,10 +20,11 @@ namespace StockLab.UnitTests.Alerts;
 public sealed class PriceAlertMonitoringCompositionTests(ITestOutputHelper output)
 {
     [Theory]
-    [InlineData(200, 2, 3, 0)]
-    [InlineData(1, 1, 2, 1)]
+    [InlineData(true, 200, 2, 3, 0)]
+    [InlineData(true, 1, 1, 2, 1)]
+    [InlineData(false, 200, 0, 0, 0)]
     public async Task Api_runs_periodic_monitoring_with_configured_mock_pipeline_and_three_alerts(
-        int dailyBudget, int expectedQuotes, int expectedMatches, int expectedDeferred)
+        bool allowSimulatedData, int dailyBudget, int expectedQuotes, int expectedMatches, int expectedDeferred)
     {
         await using var database = await MonitoringDatabase.CreateAsync();
         await database.SeedAsync(database.Alert("AAPL", "Above", 1m), database.Alert("AAPL", "Below", 1000m),
@@ -37,6 +39,7 @@ public sealed class PriceAlertMonitoringCompositionTests(ITestOutputHelper outpu
                 ["ConnectionStrings:StockLab"] = "Server=localhost;Database=MonitoringSmokeNeverUsed;Integrated Security=true;TrustServerCertificate=true",
                 ["Jwt:SigningKey"] = "MONITORING-TEST-ONLY-SIGNING-KEY-AT-LEAST-32",
                 ["MarketData:Provider"] = "Mock",
+                ["MarketData:AllowSimulatedData"] = allowSimulatedData.ToString(),
                 ["PriceAlertMonitoring:Interval"] = "00:00:17",
                 ["PriceAlertMonitoring:DailyQuoteBudget"] = dailyBudget.ToString(System.Globalization.CultureInfo.InvariantCulture)
             }));
@@ -53,10 +56,21 @@ public sealed class PriceAlertMonitoringCompositionTests(ITestOutputHelper outpu
             });
         });
         using var client = application.CreateClient();
-        await clock.TimerCreated.Task.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.IsType<CachingMarketDataProvider>(application.Services.GetRequiredService<IMarketDataProvider>());
         Assert.IsType<MockMarketDataProvider>(application.Services.GetRequiredKeyedService<IMarketDataProvider>("Terminal"));
 
+        if (!allowSimulatedData)
+        {
+            var worker = Assert.Single(application.Services.GetServices<IHostedService>().OfType<PriceAlertMonitoringWorker>());
+            await worker.ExecuteTask!.WaitAsync(TimeSpan.FromSeconds(5));
+            clock.Advance(TimeSpan.FromSeconds(17));
+            await using var untouched = database.CreateDbContext();
+            Assert.Equal(3, await untouched.PriceAlerts.CountAsync(alert => alert.Status == "Active"));
+            Assert.Empty(logs.Entries);
+            return;
+        }
+
+        await clock.TimerCreated.Task.WaitAsync(TimeSpan.FromSeconds(5));
         clock.Advance(TimeSpan.FromSeconds(17));
         var summary = await logs.Summaries.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5));
 
@@ -68,17 +82,25 @@ public sealed class PriceAlertMonitoringCompositionTests(ITestOutputHelper outpu
         Assert.Equal(0, summary.Fields["FailedQuoteCount"]);
         Assert.Equal(expectedDeferred, summary.Fields["DeferredSymbolCount"]);
         Assert.Single(logs.Entries);
-        if (dailyBudget == 1)
-        {
-            clock.Advance(TimeSpan.FromSeconds(17));
-            var nextSummary = await logs.Summaries.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5));
-            Assert.Equal(0, nextSummary.Fields["QuoteCount"]);
-            Assert.Equal(2, nextSummary.Fields["DeferredSymbolCount"]);
-            Assert.Equal(0, nextSummary.Fields["FailedQuoteCount"]);
-        }
+        clock.Advance(TimeSpan.FromSeconds(17));
+        var nextSummary = await logs.Summaries.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(expectedDeferred, nextSummary.Fields["ActiveAlertCount"]);
+        Assert.Equal(0, nextSummary.Fields["QuoteCount"]);
+        Assert.Equal(0, nextSummary.Fields["MatchCount"]);
+        Assert.Equal(expectedDeferred, nextSummary.Fields["DeferredSymbolCount"]);
+        Assert.Equal(0, nextSummary.Fields["FailedQuoteCount"]);
+
         await using var db = database.CreateDbContext();
         var alerts = await db.PriceAlerts.AsNoTracking().ToArrayAsync();
-        Assert.All(alerts, alert =>
+        var triggered = alerts.Where(alert => alert.Status == "Triggered").ToArray();
+        Assert.Equal(expectedMatches, triggered.Length);
+        Assert.All(triggered, alert =>
+        {
+            Assert.True(alert.TriggeredPrice > 0);
+            Assert.Equal(new DateTime(2026, 10, 4, 12, 0, 17, DateTimeKind.Utc), alert.TriggeredAtUtc);
+            Assert.Equal(alert.TriggeredAtUtc, alert.UpdatedAtUtc);
+        });
+        Assert.All(alerts.Except(triggered), alert =>
         {
             Assert.Equal("Active", alert.Status);
             Assert.Null(alert.TriggeredPrice);

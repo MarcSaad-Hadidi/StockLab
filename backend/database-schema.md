@@ -276,12 +276,12 @@ Unique (UserId, Symbol). Rows can be removed independently of holdings and alert
 | Version | `rowversion` |
 
 CHECK: Triggered requires both trigger fields; other statuses require both NULL.
-TriggeredAtUtc must be >= CreatedAtUtc when present. Multiple targets for the same
-symbol are allowed. The monitor shares a quote across alerts for the same symbol
-and currency. Proposed condition semantics are strict `price > target` for Above
-and `price < target` for Below. Triggered is terminal; creating another alert is
-required to rearm. The status change uses a conditional atomic update from Active
-so two workers cannot record the same trigger twice.
+TriggeredAtUtc is the UTC time the monitor detected the condition, at or after
+the previous update time. Multiple targets for the same symbol are allowed.
+The monitor shares one quote per symbol and checks currency before comparison.
+The stored four-decimal quote price must be strictly higher for Above or strictly
+lower for Below. Create another alert to rearm a Triggered rule. The atomic write
+requires Active status and the rowversion read before the quote lookup.
 
 ## AI Trader and ML metadata
 

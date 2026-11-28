@@ -238,6 +238,9 @@ builder.Services.AddKeyedSingleton<Microsoft.Extensions.Caching.Memory.IMemoryCa
         SizeLimit = services.GetRequiredService<Microsoft.Extensions.Options.IOptions<MarketDataCacheOptions>>().Value.SizeLimit
     }));
 builder.Services.AddMarketDataTerminal(builder.Configuration);
+builder.Services.AddOptions<PriceAlertMonitoringOptions>()
+    .Configure<Microsoft.Extensions.Options.IOptions<MarketDataProviderOptions>>((monitoring, marketData) =>
+        monitoring.Enabled = marketData.Value.Provider != "Mock" || marketData.Value.AllowSimulatedData);
 builder.Services.AddSingleton(services => new PortfolioPerformanceSource(
     services.GetRequiredService<Microsoft.Extensions.Options.IOptions<MarketDataProviderOptions>>().Value.Provider));
 if (runAiTraderCycle)

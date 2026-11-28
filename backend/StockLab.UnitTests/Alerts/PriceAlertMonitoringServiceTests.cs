@@ -33,8 +33,9 @@ public sealed class PriceAlertMonitoringServiceTests
         });
         using var logs = new MonitoringLogs();
         using var factory = LoggerFactory.Create(builder => builder.AddProvider(logs));
-        var budget = new PriceAlertMonitoringBudget(Options.Create(new PriceAlertMonitoringOptions()), new MonitoringClock());
-        var service = new PriceAlertMonitoringService(f.Db, provider, budget, factory.CreateLogger<PriceAlertMonitoringService>());
+        var clock = new MonitoringClock();
+        var budget = new PriceAlertMonitoringBudget(Options.Create(new PriceAlertMonitoringOptions()), clock);
+        var service = new PriceAlertMonitoringService(f.Db, provider, budget, clock, factory.CreateLogger<PriceAlertMonitoringService>());
 
         await service.RunOnceAsync();
 
@@ -58,7 +59,7 @@ public sealed class PriceAlertMonitoringServiceTests
 
         var first = await Service(f, provider, budget).RunOnceAsync();
         await using var fresh = f.CreateDbContext();
-        var second = await new PriceAlertMonitoringService(fresh, provider, budget, NullLogger<PriceAlertMonitoringService>.Instance).RunOnceAsync();
+        var second = await new PriceAlertMonitoringService(fresh, provider, budget, clock, NullLogger<PriceAlertMonitoringService>.Instance).RunOnceAsync();
 
         Assert.Equal(new[] { "AAPL", "MSFT" }, provider.Calls);
         Assert.Equal(4, first.ActiveAlertCount);
@@ -69,7 +70,7 @@ public sealed class PriceAlertMonitoringServiceTests
         Assert.Equal(3, first.Matches.Count);
         Assert.Equal(0, second.QuoteCount);
         Assert.Equal(0, second.FailedQuoteCount);
-        Assert.Equal(3, second.DeferredSymbolCount);
+        Assert.Equal(1, second.DeferredSymbolCount);
         Assert.Empty(second.Matches);
     }
 
@@ -77,7 +78,7 @@ public sealed class PriceAlertMonitoringServiceTests
     public async Task Default_budget_caps_a_full_day_of_minute_cycles()
     {
         await using var f = await MonitoringDatabase.CreateAsync();
-        await f.SeedAsync(f.Alert("AAPL", "Above", 1m));
+        await f.SeedAsync(f.Alert("AAPL", "Above", 500m));
         var clock = new MonitoringClock();
         clock.Advance(TimeSpan.FromHours(-12));
         var budget = new PriceAlertMonitoringBudget(Options.Create(new PriceAlertMonitoringOptions()), clock);
@@ -96,7 +97,7 @@ public sealed class PriceAlertMonitoringServiceTests
     public async Task Next_utc_day_resumes_after_the_last_attempted_symbol()
     {
         await using var f = await MonitoringDatabase.CreateAsync();
-        await f.SeedAsync(f.Alert("AAPL", "Above", 1m), f.Alert("MSFT", "Above", 1m), f.Alert("NVDA", "Above", 1m));
+        await f.SeedAsync(f.Alert("AAPL", "Above", 500m), f.Alert("MSFT", "Above", 500m), f.Alert("NVDA", "Above", 500m));
         var clock = new MonitoringClock();
         var budget = new PriceAlertMonitoringBudget(Options.Create(new PriceAlertMonitoringOptions { DailyQuoteBudget = 2 }), clock);
         var provider = new QuoteProvider((symbol, _) => Task.FromResult<StockQuote?>(Quote(symbol, 250m)));
@@ -163,6 +164,10 @@ public sealed class PriceAlertMonitoringServiceTests
     [InlineData("Below", "199", true)]
     [InlineData("Below", "200", false)]
     [InlineData("Below", "201", false)]
+    [InlineData("Above", "200.00004", false)]
+    [InlineData("Above", "200.00005", true)]
+    [InlineData("Below", "199.99996", false)]
+    [InlineData("Below", "199.99994", true)]
     public async Task Conditions_are_strict(string condition, string observedPrice, bool matches)
     {
         await using var f = await MonitoringDatabase.CreateAsync();
@@ -173,6 +178,8 @@ public sealed class PriceAlertMonitoringServiceTests
 
         Assert.Equal(matches ? 1 : 0, result.Matches.Count);
         Assert.Equal(new[] { "AAPL" }, provider.Calls);
+        var stored = await f.Db.PriceAlerts.AsNoTracking().SingleAsync();
+        Assert.Equal(matches ? "Triggered" : "Active", stored.Status);
     }
 
     [Fact]
@@ -274,16 +281,21 @@ public sealed class PriceAlertMonitoringServiceTests
         Assert.Equal(0, result.FailedQuoteCount);
     }
 
-    [Fact]
-    public async Task Match_preserves_identity_decimal_precision_and_quote_observation_time_without_mutation()
+    [Theory]
+    [InlineData(-1)]
+    [InlineData(5)]
+    public async Task Match_persists_the_exact_trigger_and_cannot_be_repeated(int lastEditMinutesFromNow)
     {
         await using var f = await MonitoringDatabase.CreateAsync();
+        var clock = new MonitoringClock();
         var alert = f.Alert("AAPL", "Above", 999999999999999.9998m);
+        alert.UpdatedAtUtc = clock.GetUtcNow().UtcDateTime.AddMinutes(lastEditMinutesFromNow);
         await f.SeedAsync(alert);
         var quote = Quote("AAPL", 999999999999999.9999m);
         var provider = new QuoteProvider((_, _) => Task.FromResult<StockQuote?>(quote));
 
-        var result = await Service(f, provider).RunOnceAsync();
+        var service = Service(f, provider, clock: clock);
+        var result = await service.RunOnceAsync();
 
         var match = Assert.Single(result.Matches);
         Assert.Equal(alert.Id, match.AlertId);
@@ -298,11 +310,38 @@ public sealed class PriceAlertMonitoringServiceTests
         Assert.Equal(0, await f.Db.SaveChangesAsync());
         await using var fresh = f.CreateDbContext();
         var stored = await fresh.PriceAlerts.AsNoTracking().SingleAsync();
-        Assert.Equal("Active", stored.Status);
-        Assert.Null(stored.TriggeredPrice);
-        Assert.Null(stored.TriggeredAtUtc);
-        Assert.Equal(alert.UpdatedAtUtc, stored.UpdatedAtUtc);
-        Assert.Equal(alert.Version, stored.Version);
+        Assert.Equal("Triggered", stored.Status);
+        Assert.Equal(999999999999999.9999m, stored.TriggeredPrice);
+        var triggeredAt = Assert.IsType<DateTime>(stored.TriggeredAtUtc);
+        Assert.Equal(clock.GetUtcNow().UtcDateTime.AddMinutes(Math.Max(0, lastEditMinutesFromNow)), triggeredAt);
+        Assert.Equal(triggeredAt, stored.UpdatedAtUtc);
+        Assert.Equal(alert.CreatedAtUtc, stored.CreatedAtUtc);
+
+        Assert.Empty((await service.RunOnceAsync()).Matches);
+        Assert.Single(provider.Calls);
+        Assert.Equal(triggeredAt, (await fresh.PriceAlerts.AsNoTracking().SingleAsync()).TriggeredAtUtc);
+    }
+
+    [Theory]
+    [InlineData("0")]
+    [InlineData("-1")]
+    [InlineData("0.00004")]
+    [InlineData("1000000000000000")]
+    public async Task Quotes_that_cannot_be_stored_leave_their_alerts_active_and_the_cycle_continues(string price)
+    {
+        await using var f = await MonitoringDatabase.CreateAsync();
+        var valid = f.Alert("MSFT", "Above", 1m);
+        await f.SeedAsync(f.Alert("AAPL", "Below", 1m), f.Alert("AAPL", "Above", 1m), valid);
+        var invalidPrice = decimal.Parse(price, CultureInfo.InvariantCulture);
+        var provider = new QuoteProvider((symbol, _) => Task.FromResult<StockQuote?>(
+            Quote(symbol, symbol == "AAPL" ? invalidPrice : 250.12345m)));
+
+        var result = await Service(f, provider).RunOnceAsync();
+
+        Assert.Equal(valid.Id, Assert.Single(result.Matches).AlertId);
+        var rows = await f.Db.PriceAlerts.AsNoTracking().ToArrayAsync();
+        Assert.All(rows.Where(alert => alert.Symbol == "AAPL"), alert => Assert.Equal("Active", alert.Status));
+        Assert.Equal(250.1235m, Assert.Single(rows, alert => alert.Id == valid.Id).TriggeredPrice);
     }
 
     [Fact]
@@ -323,8 +362,8 @@ public sealed class PriceAlertMonitoringServiceTests
         Assert.DoesNotContain("TriggeredPrice", sql);
         Assert.DoesNotContain("TriggeredAtUtc", sql);
         Assert.DoesNotContain("CreatedAtUtc", sql);
-        Assert.DoesNotContain("UpdatedAtUtc", sql);
-        Assert.DoesNotContain("Version", sql);
+        Assert.Contains("UpdatedAtUtc", sql);
+        Assert.Contains("Version", sql);
         Assert.Empty(f.Db.ChangeTracker.Entries());
     }
 
@@ -346,9 +385,14 @@ public sealed class PriceAlertMonitoringServiceTests
         Assert.Equal(new[] { "AAPL" }, provider.Calls);
     }
 
-    private static PriceAlertMonitoringService Service(MonitoringDatabase f, IMarketDataProvider provider, PriceAlertMonitoringBudget? budget = null) =>
-        new(f.Db, provider, budget ?? new PriceAlertMonitoringBudget(Options.Create(new PriceAlertMonitoringOptions()), TimeProvider.System),
-            NullLogger<PriceAlertMonitoringService>.Instance);
+    private static PriceAlertMonitoringService Service(MonitoringDatabase f, IMarketDataProvider provider,
+        PriceAlertMonitoringBudget? budget = null, TimeProvider? clock = null)
+    {
+        clock ??= TimeProvider.System;
+        return new PriceAlertMonitoringService(f.Db, provider,
+            budget ?? new PriceAlertMonitoringBudget(Options.Create(new PriceAlertMonitoringOptions()), clock),
+            clock, NullLogger<PriceAlertMonitoringService>.Instance);
+    }
 
     private static StockQuote Quote(string symbol, decimal price) =>
         new(symbol, "USD", price, null, null, null, new DateTimeOffset(2026, 8, 28, 20, 0, 0, TimeSpan.Zero));
