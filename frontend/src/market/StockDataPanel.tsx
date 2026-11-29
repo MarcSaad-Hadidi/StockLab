@@ -20,8 +20,16 @@ export function StockDataPanel({ tab, quote, fundamentals, news }: {
   const weekLow = quote?.fiftyTwoWeek?.low ?? fundamentals?.fiftyTwoWeekLow
   const weekHigh = quote?.fiftyTwoWeek?.high ?? fundamentals?.fiftyTwoWeekHigh
   const headlines = companyHeadlines(news, quote?.symbol ?? news?.symbol ?? '', quote?.name ?? fundamentals?.name ?? '')
+  const showsQuoteData = tab === 'keyMetrics' || tab === 'forecast' || tab === 'insights'
   return <section className="stock-data-panel">
     <h2>{t(`stockDetails.tabs.${tab}`)}</h2>
+    {showsQuoteData && <div className="stock-data-source">
+      {tab === 'insights' && <p>{t('stockPanels.insightsSource')}</p>}
+      <p>{t('stockPanels.quoteData')} <MarketDataProvenance {...quote} /></p>
+      <p>{t(tab === 'forecast' ? 'stockPanels.forecastSource' : 'stockPanels.metricsSource')}
+        <MarketDataProvenance source={fundamentals ? 'AlphaVantage' : null} sourceOnly />
+      </p>
+    </div>}
     {tab === 'news' ? <>
       <p className="stock-data-source">{t('stockPanels.newsSource')}</p>
       {news && headlines.length === 0 && <p>{t('stockPanels.noNews')}</p>}
@@ -40,10 +48,6 @@ export function StockDataPanel({ tab, quote, fundamentals, news }: {
         ['stockPanels.earningsGrowth', percent(fundamentals?.quarterlyEarningsGrowthYoy)], ['stockDetails.stats.dividendYield', percent(fundamentals?.dividendYield)],
       ])}
     </> : tab === 'keyMetrics' ? <>
-      <div className="stock-data-source">
-        <p>{t('stockPanels.quoteData')} <MarketDataProvenance {...quote} /></p>
-        <p>{t('stockPanels.metricsSource')} <MarketDataProvenance source={fundamentals ? 'AlphaVantage' : null} sourceOnly /></p>
-      </div>
       {grid([
         ['stockDetails.stats.marketCap', price(fundamentals?.marketCap)], ['stockDetails.stats.peRatio', number(fundamentals?.peRatio)],
         ['stockPanels.peg', number(fundamentals?.pegRatio)], ['stockDetails.metrics.beta', number(fundamentals?.beta)],
@@ -53,13 +57,11 @@ export function StockDataPanel({ tab, quote, fundamentals, news }: {
         ['stockPanels.average50', price(fundamentals?.fiftyDayMovingAverage)], ['stockPanels.average200', price(fundamentals?.twoHundredDayMovingAverage)],
       ])}
     </> : tab === 'forecast' ? <>
-      <p className="stock-data-source">{t('stockPanels.forecastSource')}</p>
       {grid([['stockPanels.currentPrice', price(quote?.price)], ['stockDetails.metrics.analystTarget', price(target)], ['stockPanels.targetGap', percent(gap)]])}
       <h3>{t('stockDetails.metrics.analystRating')}</h3>
       {grid(Object.entries(fundamentals?.analystRatings ?? { strongBuy: null, buy: null, hold: null, sell: null, strongSell: null }).map(([key, count]) => [`marketApi.ratings.${key}`, number(count)]))}
       <p className="stock-data-note">{t('stockPanels.forecastNote')}</p>
     </> : <>
-      <p className="stock-data-source">{t('stockPanels.insightsSource')}</p>
       <ul className="stock-insights-list">
         <li>{t('stockPanels.priceFact', { price: price(quote?.price), change: percent(quote?.changePercent == null ? null : quote.changePercent / 100) })}</li>
         <li>{t('stockPanels.volumeFact', { volume: number(quote?.volume), average: number(quote?.averageVolume) })}</li>

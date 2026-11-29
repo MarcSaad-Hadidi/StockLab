@@ -941,6 +941,7 @@ export function StockDetailsPage({
                   </div>
                 </div>
                 <p className="stock-ai-copy">{t("stockPanels.priceFact", { price: formatPrice(quote.data?.priceDecimal), change: quote.data?.changePercent == null ? "—" : formatSignedPercent(quote.data.changePercent) })}</p>
+                {quote.data && <MarketDataProvenance {...quote.data} compact />}
                 <button className="stock-outline-button" type="button" onClick={() => setActiveTab("insights")}>{t("stockPanels.openInsights")}</button>
               </article>}
               {hasUncertainOrder && <p className="stock-form-error" role="alert">{t("stockDetails.submittedOrderUncertain")}</p>}
