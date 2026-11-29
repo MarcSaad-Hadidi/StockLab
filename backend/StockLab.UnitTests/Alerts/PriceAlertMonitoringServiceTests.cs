@@ -19,6 +19,76 @@ public sealed class PriceAlertMonitoringServiceTests
 {
     private static readonly DateTimeOffset QuoteTime = new MonitoringClock().GetUtcNow();
 
+    [Fact]
+    public async Task Deferred_alert_resumes_at_the_next_capacity_window_and_preserves_the_rule_version()
+    {
+        await using var f = await MonitoringDatabase.CreateAsync();
+        var first = f.Alert("AAPL", "Above", 500m);
+        var second = f.Alert("MSFT", "Above", 500m);
+        await f.SeedAsync(first, second);
+        var clock = new MonitoringClock();
+        clock.Advance(TimeSpan.FromHours(-12));
+        var firstCheck = clock.GetUtcNow().UtcDateTime;
+        var budget = new PriceAlertMonitoringBudget(Options.Create(new PriceAlertMonitoringOptions { DailyQuoteBudget = 24 }), clock);
+        var provider = new QuoteProvider((symbol, _) => Task.FromResult<StockQuote?>(Quote(symbol, 250m, clock.GetUtcNow())));
+        var monitor = Service(f, provider, budget, clock);
+
+        await monitor.RunOnceAsync();
+        var deferred = await f.Db.PriceAlertMonitoringStates.AsNoTracking().SingleAsync(row => row.PriceAlertId == second.Id);
+        Assert.Equal(AlertMonitoringStatus.Deferred, deferred.Status);
+        Assert.Equal(AlertMonitoringReason.CapacityWindow, deferred.Reason);
+        Assert.Null(deferred.LastSuccessfulCheckAtUtc);
+        Assert.Equal(firstCheck.AddHours(1), deferred.NextCheckAtUtc);
+
+        clock.Advance(TimeSpan.FromHours(1));
+        await monitor.RunOnceAsync();
+        Assert.Equal(new[] { "AAPL", "MSFT" }, provider.Calls);
+        var states = await f.Db.PriceAlertMonitoringStates.AsNoTracking().ToDictionaryAsync(row => row.PriceAlertId);
+        Assert.Equal(AlertMonitoringStatus.Monitoring, states[second.Id].Status);
+        Assert.Equal(clock.GetUtcNow().UtcDateTime, states[second.Id].LastSuccessfulCheckAtUtc);
+        Assert.Equal(AlertMonitoringStatus.Deferred, states[first.Id].Status);
+        Assert.Equal(firstCheck, states[first.Id].LastSuccessfulCheckAtUtc);
+        var stored = await f.Db.PriceAlerts.AsNoTracking().SingleAsync(row => row.Id == first.Id);
+        Assert.Equal("Active", stored.Status);
+        Assert.Equal(first.Version, stored.Version);
+        Assert.Equal(first.UpdatedAtUtc, stored.UpdatedAtUtc);
+    }
+
+    [Fact]
+    public async Task Failed_quote_retries_after_a_cooldown_and_keeps_the_previous_success()
+    {
+        await using var f = await MonitoringDatabase.CreateAsync();
+        await f.SeedAsync(f.Alert("AAPL", "Above", 500m));
+        var clock = new MonitoringClock();
+        var firstCheck = clock.GetUtcNow().UtcDateTime;
+        var shouldFail = false;
+        var provider = new QuoteProvider((symbol, _) => Task.FromResult<StockQuote?>(
+            shouldFail ? null : Quote(symbol, 250m, clock.GetUtcNow())));
+        var monitor = Service(f, provider, clock: clock);
+        await monitor.RunOnceAsync();
+
+        clock.Advance(TimeSpan.FromMinutes(1));
+        shouldFail = true;
+        await monitor.RunOnceAsync();
+        var unavailable = await f.Db.PriceAlertMonitoringStates.AsNoTracking().SingleAsync();
+        Assert.Equal(AlertMonitoringStatus.Unavailable, unavailable.Status);
+        Assert.Equal(AlertMonitoringReason.QuoteUnavailable, unavailable.Reason);
+        Assert.Equal(firstCheck, unavailable.LastSuccessfulCheckAtUtc);
+        Assert.Equal(firstCheck.AddMinutes(6), unavailable.NextCheckAtUtc);
+
+        shouldFail = false;
+        clock.Advance(TimeSpan.FromMinutes(4));
+        await monitor.RunOnceAsync();
+        Assert.Equal(2, provider.Calls.Count);
+        clock.Advance(TimeSpan.FromMinutes(1));
+        await monitor.RunOnceAsync();
+        var recovered = await f.Db.PriceAlertMonitoringStates.AsNoTracking().SingleAsync();
+        Assert.Equal(AlertMonitoringStatus.Monitoring, recovered.Status);
+        Assert.Null(recovered.Reason);
+        Assert.Equal(clock.GetUtcNow().UtcDateTime, recovered.LastSuccessfulCheckAtUtc);
+        Assert.Equal(3, provider.Calls.Count);
+    }
+
     [Theory]
     [InlineData("null")]
     [InlineData("exception")]
@@ -113,10 +183,15 @@ public sealed class PriceAlertMonitoringServiceTests
 
         clock.Advance(TimeSpan.FromTicks(1));
         var nextDay = await Service(f, provider, budget, clock).RunOnceAsync();
+        Assert.Equal(1, nextDay.QuoteCount);
+        Assert.Equal(2, nextDay.DeferredSymbolCount);
+
+        clock.Advance(TimeSpan.FromHours(12));
+        var nextWindow = await Service(f, provider, budget, clock).RunOnceAsync();
 
         Assert.Equal(new[] { "AAPL", "MSFT", "NVDA", "AAPL" }, provider.Calls);
-        Assert.Equal(2, nextDay.QuoteCount);
-        Assert.Equal(1, nextDay.DeferredSymbolCount);
+        Assert.Equal(1, nextWindow.QuoteCount);
+        Assert.Equal(2, nextWindow.DeferredSymbolCount);
     }
 
     [Theory]
@@ -388,7 +463,7 @@ public sealed class PriceAlertMonitoringServiceTests
         var sql = Assert.Single(commands.Text);
         Assert.Contains("WHERE", sql);
         Assert.Contains("Active", sql);
-        Assert.DoesNotContain("JOIN", sql);
+        Assert.DoesNotContain("JOIN \"Users\"", sql);
         Assert.DoesNotContain("TriggeredPrice", sql);
         Assert.DoesNotContain("TriggeredAtUtc", sql);
         Assert.DoesNotContain("QuoteSource", sql);
@@ -499,6 +574,8 @@ internal sealed class MonitoringDatabase : IAsyncDisposable
                 CreatedAtUtc = CreatedAt, UpdatedAtUtc = CreatedAt, Version = []
             });
         }
+        foreach (var alert in alerts)
+            alert.MonitoringState ??= new PriceAlertMonitoringState();
         Db.PriceAlerts.AddRange(alerts);
         await Db.SaveChangesAsync();
         Db.ChangeTracker.Clear();

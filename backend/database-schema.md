@@ -297,6 +297,16 @@ The stored four-decimal quote price must be strictly higher for Above or strictl
 lower for Below. Create another alert to rearm a Triggered rule. The atomic write
 requires Active status and the rowversion read before the quote lookup.
 
+### PriceAlertMonitoringStates
+
+One row per alert, keyed by `PriceAlertId` with a foreign key to `PriceAlerts.Id`.
+Deleting an alert removes its monitoring row in the same transaction.
+The row records the alert revision, the monitoring status and
+reason, the cycle start, the last successful check and the earliest known retry
+in UTC. A monitor writes only for the current active revision. Operational
+updates leave the alert's rowversion available for concurrent rule edits.
+Existing alerts are initialized as Pending with empty timestamps.
+
 ## AI Trader and ML metadata
 
 ### AiPortfolios

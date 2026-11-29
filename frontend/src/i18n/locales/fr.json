@@ -616,6 +616,27 @@
       "triggered": "Déclenchée",
       "disabled": "Désactivée"
     },
+    "monitoring": {
+      "statuses": {
+        "Monitoring": "Surveillance en cours",
+        "Deferred": "Surveillance reportée",
+        "Unavailable": "Surveillance indisponible",
+        "Disabled": "Surveillance désactivée",
+        "Pending": "Surveillance en attente"
+      },
+      "reasons": {
+        "BudgetExhausted": "Budget de requêtes de prix épuisé",
+        "CapacityWindow": "En attente d’une capacité de surveillance suffisante",
+        "QuoteUnavailable": "Cours de l’action indisponible",
+        "QuoteIneligible": "Cours de l’action inutilisable",
+        "MarketClosed": "Marché fermé",
+        "CurrencyMismatch": "La devise du cours diffère de celle de l’alerte",
+        "WorkerDisabled": "Les contrôles automatiques sont désactivés",
+        "RateLimited": "Limite de requêtes du fournisseur de cours atteinte"
+      },
+      "lastSuccessfulCheck": "Dernier contrôle réussi",
+      "nextCheck": "Prochain contrôle possible"
+    },
     "disableAlert": "Désactiver l’alerte de {{symbol}}",
     "enableAlert": "Activer l’alerte de {{symbol}}",
     "editAlert": "Modifier l’alerte de {{symbol}}",

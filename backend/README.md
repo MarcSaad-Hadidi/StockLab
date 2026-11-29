@@ -2304,14 +2304,30 @@ attempts. Reservations are never refunded, so monitoring cannot spend more than
 the configured number of outbound quote requests during one process's UTC day.
 Foreground quotes/search/history do not use this monitoring-specific budget.
 
-After the budget is spent, remaining symbols are counted as deferred and make no
-provider calls until the next UTC day. Monitoring resumes after the last attempted
-symbol, wrapping in ordinal order, so partial cycles do not always favor the first
-symbols. A backward clock correction does not reset spent budget. Configure the
-budget for the provider plan and desired foreground headroom. This safeguard is
-in memory per backend instance; restarting resets it, and other instances or
-clients can spend the provider's quota independently. It is not an account-wide
-provider quota ledger. Rules remain Active while their evaluation is deferred.
+Capacity is released hourly. In UTC hour h (0–23), up to
+`ceil(DailyQuoteBudget * (h + 1) / 24)` lookups may have been used that day.
+With the default budget, 9 slots are released at midnight, 17 in total by 01:00,
+and 200 by 23:00. Unused slots carry forward that day. Without pacing, a one-minute
+interval and 10 distinct active symbols could request 14,400 lookups per day.
+Grouping uses at most one lookup per distinct symbol per cycle. Cache hits
+consume monitoring slots, but avoid an outbound request while the cache entry
+is valid. The shared provider limiter and the provider plan still limit outbound
+requests. These figures describe scheduling capacity and have no production
+traffic assumptions.
+
+A cycle resumes after the last attempted symbol in ordinal order, including
+across UTC days. Symbols waiting for capacity resume at the next hourly release
+or the next UTC day. A symbol with a failed lookup or ineligible market quote
+waits five minutes before a new attempt. A backward clock correction cannot
+release capacity ahead of the latest hour observed. Budget, cursor and cooldowns
+are held per backend process and reset on restart.
+
+The alerts API exposes monitoring status independently of rule status. An Active
+rule can have a pending, monitored, deferred, unavailable or disabled monitor.
+The latest successful evaluation and the reason and earliest retry time when
+known are stored separately from the rule's rowversion. An edited or re-enabled
+rule waits for an evaluation of the current revision. Legacy rules have no
+successful check until an eligible quote is evaluated.
 
 `RunOnceAsync` atomically sets `Status` to Triggered and writes `TriggeredPrice`,
 `TriggeredAtUtc` and `UpdatedAtUtc` when the row is still Active and its SQL
@@ -2323,10 +2339,10 @@ Results include only successfully recorded triggers. Each match retains the raw
 quote and its separate `StockQuote.AsOfUtc` observation timestamp.
 
 One Information summary is emitted per completed cycle: active alerts, distinct
-symbols, non-null quotes retrieved, triggers recorded, failures and deferred symbols. `QuoteCount` counts
+symbols, non-null quotes retrieved, triggers recorded, failures and skipped symbols. `QuoteCount` counts
 non-null quotes; `FailedQuoteCount` counts null or failed lookups. Their sum is the
 number of symbol lookups; adding `DeferredSymbolCount` gives the distinct-symbol
-count for the cycle. Deferred symbols are not quote failures. A currency mismatch
+count for the cycle. Capacity and cooldown skips do not require lookups. A currency mismatch
 still counts as a retrieved quote.
 
 The offline API-host smoke test seeds AAPL Above, AAPL Below and MSFT Above,

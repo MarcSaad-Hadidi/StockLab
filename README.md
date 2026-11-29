@@ -122,14 +122,15 @@ L'activation explicite de `MarketData:AllowSimulatedData=true` permet d'exécute
 des ordres fictifs avec ces cours historiques. Une alerte créée aujourd'hui
 ne peut pas se déclencher sur une observation historique antérieure.
 Avec un fournisseur externe,
-`PriceAlertMonitoring:DailyQuoteBudget` limite le monitoring à 200 lookups par jour
-UTC par défaut, tous utilisateurs et symboles confondus. Après épuisement, les
-symboles restants sont reportés au prochain jour UTC, en reprenant après le dernier
-symbole traité. Les erreurs, quotes absentes et hits de cache comptent aussi.
-La limite, strictement positive, est configurable et stockée en mémoire par instance;
-un redémarrage la réinitialise. Ce budget laisse les requêtes foreground indépendantes
-et ne remplace pas le quota du fournisseur. Sans alerte active, aucun appel de
-données de marché n'est effectué. Les symboles sont nettoyés avant journalisation.
+`PriceAlertMonitoring:DailyQuoteBudget` limite la surveillance à 200 consultations
+par jour UTC et par instance, partagées entre tous les utilisateurs. Une part
+du budget est libérée chaque heure. Les symboles sont examinés à tour de rôle,
+et chaque consultation compte, même si le cache répond ou si le fournisseur
+échoue. Un échec reporte la nouvelle tentative pour ce symbole de cinq minutes.
+La page Alertes affiche l'état de surveillance, la dernière vérification
+réussie et le motif d'un report lorsqu'il est connu. Le compteur de consultations
+repart à zéro au redémarrage. Le fournisseur applique ses propres quotas aux
+appels qu'il reçoit, y compris ceux des autres fonctionnalités du site.
 
 ## Structure du dépôt
 

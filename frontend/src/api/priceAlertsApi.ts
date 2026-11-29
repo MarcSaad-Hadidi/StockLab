@@ -1,4 +1,7 @@
-import { isAlertPrice, type AlertCondition, type AlertStatus, type AlertTerms, type PriceAlert } from '../alerts/alertsData'
+import {
+  isAlertPrice, monitoringReasons, monitoringStatuses,
+  type AlertCondition, type AlertMonitoring, type AlertStatus, type AlertTerms, type PriceAlert,
+} from '../alerts/alertsData'
 import { getAuthorizationHeader } from '../auth/authStorage'
 import { handleUnauthorized } from '../auth/handleUnauthorized'
 import { hasValidPersistedQuoteProvenance } from './marketDataApi'
@@ -24,6 +27,21 @@ const isDate = (value: unknown): value is string =>
 
 const conditions = { Above: 'above', Below: 'below' } satisfies Record<string, AlertCondition>
 const statuses = { Active: 'active', Disabled: 'disabled', Triggered: 'triggered' } satisfies Record<string, AlertStatus>
+
+function parseMonitoring(value: unknown): AlertMonitoring | null {
+  if (value === null) return null
+  if (!isRecord(value)) throw new PriceAlertApiError('invalid_response')
+
+  const status = monitoringStatuses.find(status => status === value.status)
+  const reason = value.reason === null ? null : monitoringReasons.find(reason => reason === value.reason)
+  const { lastSuccessfulCheckAtUtc, nextCheckAtUtc } = value
+  if (!status || reason === undefined
+    || (lastSuccessfulCheckAtUtc !== null && !isDate(lastSuccessfulCheckAtUtc))
+    || (nextCheckAtUtc !== null && !isDate(nextCheckAtUtc))) {
+    throw new PriceAlertApiError('invalid_response')
+  }
+  return { status, reason, lastSuccessfulCheckAtUtc, nextCheckAtUtc }
+}
 
 function parseAlert(value: unknown, expectedId?: string): PriceAlert {
   if (!isRecord(value)
@@ -52,6 +70,7 @@ function parseAlert(value: unknown, expectedId?: string): PriceAlert {
     triggeredAtUtc: isDate(triggeredAtUtc) ? triggeredAtUtc : null,
     ...(value.quoteSource !== undefined && { quoteSource: value.quoteSource }),
     ...(value.quoteObservedAtUtc !== undefined && { quoteObservedAtUtc: value.quoteObservedAtUtc }),
+    ...(value.monitoring !== undefined && { monitoring: parseMonitoring(value.monitoring) }),
   }
 }
 

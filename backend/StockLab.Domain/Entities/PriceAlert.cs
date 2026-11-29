@@ -17,4 +17,5 @@ public sealed class PriceAlert
     public DateTime CreatedAtUtc { get; set; }
     public DateTime UpdatedAtUtc { get; set; }
     public byte[] Version { get; set; } = [];
+    public PriceAlertMonitoringState? MonitoringState { get; set; }
 }

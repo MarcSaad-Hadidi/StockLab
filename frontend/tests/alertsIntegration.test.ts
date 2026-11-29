@@ -34,6 +34,16 @@ const alert: PriceAlert = {
   createdAtUtc: '2026-11-12T00:00:00Z',
 }
 
+const apiAlert = {
+  ...alert, condition: 'Above', status: 'Active', targetPriceDecimal: alert.targetPrice,
+  triggeredPriceDecimal: null,
+}
+
+const deferredMonitoring = {
+  status: 'Deferred', reason: 'BudgetExhausted',
+  lastSuccessfulCheckAtUtc: '2026-11-12T15:30:00Z', nextCheckAtUtc: '2026-11-13T15:00:00Z',
+} as const
+
 beforeEach(async () => {
   window.localStorage.clear()
   saveAuthSession({
@@ -108,6 +118,72 @@ test('triggered alerts show only recorded quote provenance from the alerts API',
   } finally { await page.dispose() }
 })
 
+test('the alerts API preserves monitoring details and accepts omitted or null monitoring', async () => {
+  const api = createPriceAlertsApi('', async () => Response.json([
+    { ...apiAlert, monitoring: deferredMonitoring }, apiAlert, { ...apiAlert, monitoring: null },
+  ]))
+  const alerts = await api.list('Bearer test-token', new AbortController().signal)
+  assert.deepEqual(alerts, [{ ...alert, monitoring: deferredMonitoring }, alert, { ...alert, monitoring: null }])
+})
+
+test('the alerts API rejects malformed monitoring enums and timestamps', async () => {
+  for (const field of [
+    { status: 'Active' }, { reason: 'UnknownReason' },
+    { lastSuccessfulCheckAtUtc: 'invalid' }, { nextCheckAtUtc: '2026-11-13T15:00:00' },
+  ]) {
+    const api = createPriceAlertsApi('', async () => Response.json([
+      { ...apiAlert, monitoring: { ...deferredMonitoring, ...field } },
+    ]))
+    await assert.rejects(api.list('Bearer test-token', new AbortController().signal), { code: 'invalid_response' })
+  }
+})
+
+test('the alerts list shows localized monitoring states and real UTC times while preserving business states', async t => {
+  const inputs = [
+    { symbol: 'AAPL', monitoring: deferredMonitoring, en: 'Monitoring deferred', fr: 'Surveillance reportée' },
+    { symbol: 'MSFT', monitoring: { status: 'Monitoring' }, en: 'Monitoring', fr: 'Surveillance en cours' },
+    { symbol: 'NVDA', monitoring: { status: 'Unavailable', reason: 'MarketClosed' }, en: 'Monitoring unavailable', fr: 'Surveillance indisponible' },
+    { symbol: 'AMZN', monitoring: { status: 'Disabled', reason: 'WorkerDisabled' }, en: 'Monitoring disabled', fr: 'Surveillance désactivée' },
+    { symbol: 'TSLA', monitoring: { status: 'Pending', lastSuccessfulCheckAtUtc: '2026-11-11T12:00:00Z' },
+      en: 'Monitoring pending', fr: 'Surveillance en attente' },
+  ]
+  const api = createPriceAlertsApi('', async () => Response.json([
+    ...inputs.map(({ symbol, monitoring }, index) => ({
+      ...apiAlert, symbol, id: `12345678-0000-0000-0000-00000000000${index + 1}`,
+      monitoring: { reason: null, lastSuccessfulCheckAtUtc: null, nextCheckAtUtc: null, ...monitoring },
+    })),
+    { ...apiAlert, symbol: 'META', id: '12345678-0000-0000-0000-000000000006' },
+    { ...apiAlert, symbol: 'GOOGL', id: '12345678-0000-0000-0000-000000000007', status: 'Triggered',
+      triggeredPriceDecimal: '200', triggeredAtUtc: '2026-11-12T12:00:00Z', monitoring: null },
+    { ...apiAlert, symbol: 'NFLX', id: '12345678-0000-0000-0000-000000000008', status: 'Disabled',
+      monitoring: { status: 'Disabled', reason: null, lastSuccessfulCheckAtUtc: null, nextCheckAtUtc: null } },
+  ]))
+  t.mock.method(priceAlertsApi, 'list', api.list)
+
+  const page = await mount()
+  try {
+    const rows = [...page.container.querySelectorAll('.alert-row')]
+    const findRow = (symbol: string) => rows.find(row => row.querySelector('.alert-asset strong')?.textContent === symbol)!
+    const deferred = findRow('AAPL')
+    assert.equal(deferred.querySelector('.status-active')?.textContent, 'Active')
+    for (const { symbol, en } of inputs) assert.equal(findRow(symbol).querySelector('.monitoring-badge')?.textContent, en)
+    assert.equal(findRow('TSLA').querySelector('.alert-monitoring time')?.getAttribute('datetime'), '2026-11-11T12:00:00Z')
+    for (const symbol of ['META', 'GOOGL', 'NFLX']) assert.equal(findRow(symbol).querySelector('.alert-monitoring'), null)
+    assert.match(deferred.querySelector('.alert-monitoring')?.textContent ?? '', /Quote request budget exhausted/)
+    assert.match(deferred.querySelector('.alert-monitoring')?.textContent ?? '', /Last successful check/)
+    assert.match(deferred.querySelector('.alert-monitoring')?.textContent ?? '', /Next possible check/)
+    assert.deepEqual([...deferred.querySelectorAll('.alert-monitoring time')].map(time => time.dateTime),
+      [deferredMonitoring.lastSuccessfulCheckAtUtc, deferredMonitoring.nextCheckAtUtc])
+    assert.match(deferred.querySelector('.alert-monitoring time')?.textContent ?? '', /3:30:00\s*PM UTC/)
+    await act(async () => { await i18n.changeLanguage('fr') })
+    for (const { symbol, fr } of inputs) assert.equal(findRow(symbol).querySelector('.monitoring-badge')?.textContent, fr)
+    assert.match(deferred.querySelector('.alert-monitoring')?.textContent ?? '', /Budget de requêtes de prix épuisé/)
+    assert.match(deferred.querySelector('.alert-monitoring')?.textContent ?? '', /Dernier contrôle réussi/)
+    assert.match(deferred.querySelector('.alert-monitoring')?.textContent ?? '', /Prochain contrôle possible/)
+    assert.match(deferred.querySelector('.alert-monitoring time')?.textContent ?? '', /15:30:00 UTC/)
+  } finally { await page.dispose() }
+})
+
 test('changes the active state on confirmation and deletes only after confirmation', async t => {
   t.mock.method(priceAlertsApi, 'list', async () => [alert])
   let confirm!: (value: PriceAlert) => void
@@ -149,6 +225,40 @@ test('a failed load remains an error and refresh can recover it', async t => {
     await page.click('.panel-heading button')
     assert.ok(page.container.querySelector('.alert-row'))
     assert.equal(page.container.querySelector('[role="alert"]'), null)
+  } finally { await page.dispose() }
+})
+
+test('manual refresh updates monitoring and serializes reads and alert mutations', async t => {
+  let completeRefresh!: (alerts: PriceAlert[]) => void
+  let completeDisable!: (alert: PriceAlert) => void
+  let reads = 0
+  const list = t.mock.method(priceAlertsApi, 'list', () => {
+    if (++reads === 1) return Promise.resolve([alert])
+    return new Promise<PriceAlert[]>(resolve => { completeRefresh = resolve })
+  })
+  const disable = t.mock.method(priceAlertsApi, 'setEnabled',
+    () => new Promise<PriceAlert>(resolve => { completeDisable = resolve }))
+  const page = await mount()
+  try {
+    const refreshButton = page.container.querySelector<HTMLButtonElement>('.panel-heading button')!
+    const toggleButton = page.container.querySelector<HTMLButtonElement>('[aria-label="Disable AAPL alert"]')!
+    await act(async () => {
+      refreshButton.click()
+      refreshButton.click()
+      toggleButton.click()
+    })
+    assert.equal(list.mock.callCount(), 2)
+    assert.equal(disable.mock.callCount(), 0)
+    await act(async () => completeRefresh([{ ...alert, monitoring: deferredMonitoring }]))
+    assert.equal(page.container.querySelector('.monitoring-badge')?.textContent, 'Monitoring deferred')
+
+    await act(async () => {
+      toggleButton.click()
+      refreshButton.click()
+    })
+    assert.equal(list.mock.callCount(), 2)
+    await act(async () => completeDisable({ ...alert, status: 'disabled' }))
+    assert.ok(page.container.querySelector('.status-disabled'))
   } finally { await page.dispose() }
 })
 

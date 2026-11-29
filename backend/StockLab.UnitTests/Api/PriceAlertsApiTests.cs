@@ -98,6 +98,10 @@ public sealed class PriceAlertsApiTests
         Assert.Equal(expected, alert.GetProperty("condition").GetString());
         Assert.Equal(250.1235m, alert.GetProperty("targetPrice").GetDecimal());
         Assert.Equal("Active", alert.GetProperty("status").GetString());
+        var monitoring = alert.GetProperty("monitoring");
+        Assert.Equal("Disabled", monitoring.GetProperty("status").GetString());
+        Assert.Equal("WorkerDisabled", monitoring.GetProperty("reason").GetString());
+        Assert.Equal(JsonValueKind.Null, monitoring.GetProperty("lastSuccessfulCheckAtUtc").ValueKind);
         Assert.Null(alert.GetProperty("triggeredPrice").GetString());
         Assert.Null(alert.GetProperty("triggeredAtUtc").GetString());
         Assert.Equal(JsonValueKind.Null, alert.GetProperty("quoteSource").ValueKind);
@@ -524,7 +528,7 @@ public sealed class PriceAlertsApiTests
     }
 
     private static readonly string[] PublicFields = ["id", "symbol", "currency", "condition", "targetPrice", "status",
-        "triggeredPrice", "triggeredAtUtc", "createdAtUtc", "updatedAtUtc", "quoteSource", "quoteObservedAtUtc",
+        "triggeredPrice", "triggeredAtUtc", "createdAtUtc", "updatedAtUtc", "quoteSource", "quoteObservedAtUtc", "monitoring",
         "targetPriceDecimal", "triggeredPriceDecimal"];
     private static void AssertPublicFields(JsonElement alert) => Assert.Equal(PublicFields, alert.EnumerateObject().Select(p => p.Name));
 
@@ -588,6 +592,7 @@ internal sealed class PriceAlertsFixture : IAsyncDisposable
     private readonly bool ownsDatabase;
     private readonly bool sqlServer;
     private readonly bool ownsSqlDatabase;
+    private readonly bool allowSimulatedMonitoring;
     private bool sqlRowsCreated;
     public HttpClient Client { get; private set; }
     public TestClock Clock { get; }
@@ -597,13 +602,15 @@ internal sealed class PriceAlertsFixture : IAsyncDisposable
     public string TokenA => SignedToken(UserA.ToString());
     public string TokenB => SignedToken(UserB.ToString());
 
-    private PriceAlertsFixture(DbContextOptions<StockLabDbContext> options, TestClock clock, string? path, bool ownsDatabase, bool sqlServer, bool ownsSqlDatabase)
+    private PriceAlertsFixture(DbContextOptions<StockLabDbContext> options, TestClock clock, string? path, bool ownsDatabase,
+        bool sqlServer, bool ownsSqlDatabase, bool allowSimulatedMonitoring)
     {
         this.options = options;
         this.path = path;
         this.ownsDatabase = ownsDatabase;
         this.sqlServer = sqlServer;
         this.ownsSqlDatabase = ownsSqlDatabase;
+        this.allowSimulatedMonitoring = allowSimulatedMonitoring;
         Clock = clock;
         application = CreateApplication();
         Client = application.CreateClient();
@@ -617,7 +624,10 @@ internal sealed class PriceAlertsFixture : IAsyncDisposable
             {
                 ["ConnectionStrings:StockLab"] = "Server=localhost;Database=PriceAlertsTestsNeverUsed;Integrated Security=true;TrustServerCertificate=true",
                 ["Jwt:Issuer"] = Issuer, ["Jwt:Audience"] = Audience, ["Jwt:SigningKey"] = SigningKey,
-                ["MarketData:Provider"] = "Mock"
+                ["MarketData:Provider"] = "Mock",
+                ["MarketData:AllowSimulatedData"] = allowSimulatedMonitoring.ToString(),
+                ["PriceAlertMonitoring:Enabled"] = allowSimulatedMonitoring.ToString(),
+                ["PriceAlertMonitoring:Interval"] = "01:00:00"
             }));
             builder.ConfigureTestServices(services =>
             {
@@ -642,7 +652,8 @@ internal sealed class PriceAlertsFixture : IAsyncDisposable
 
     public StockLabDbContext CreateDbContext() => sqlServer ? new StockLabDbContext(options) : new SqliteAlertsDbContext(options);
 
-    public static async Task<PriceAlertsFixture> CreateAsync(SaveChangesInterceptor? interceptor = null, string? databasePath = null, string? sqlConnection = null, bool localDb = false)
+    public static async Task<PriceAlertsFixture> CreateAsync(SaveChangesInterceptor? interceptor = null,
+        string? databasePath = null, string? sqlConnection = null, bool localDb = false, bool allowSimulatedMonitoring = false)
     {
         if (localDb)
         {
@@ -656,7 +667,8 @@ internal sealed class PriceAlertsFixture : IAsyncDisposable
         if (sqlConnection is null) builder.UseSqlite($"Data Source={path};Pooling=False");
         else builder.UseSqlServer(sqlConnection);
         if (interceptor is not null) builder.AddInterceptors(interceptor);
-        var f = new PriceAlertsFixture(builder.Options, new TestClock(), path, databasePath is null, sqlConnection is not null, localDb);
+        var f = new PriceAlertsFixture(builder.Options, new TestClock(), path, databasePath is null,
+            sqlConnection is not null, localDb, allowSimulatedMonitoring);
         try
         {
             await using var db = f.CreateDbContext();
@@ -696,6 +708,8 @@ internal sealed class PriceAlertsFixture : IAsyncDisposable
         {
             await using var db = CreateDbContext();
             // Only delete rows created and owned by this fixture.
+            await db.PriceAlertMonitoringStates.Where(state => state.PriceAlert.UserId == UserA || state.PriceAlert.UserId == UserB)
+                .ExecuteDeleteAsync();
             await db.PriceAlerts.Where(a => a.UserId == UserA || a.UserId == UserB).ExecuteDeleteAsync();
             await db.Portfolios.Where(p => p.UserId == UserA || p.UserId == UserB).ExecuteDeleteAsync();
             await db.Users.Where(u => u.Id == UserA || u.Id == UserB).ExecuteDeleteAsync();

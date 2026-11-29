@@ -11,6 +11,7 @@ public sealed class PriceAlertService(StockLabDbContext dbContext, TimeProvider 
 {
     public async Task<IReadOnlyList<PriceAlert>> GetAllAsync(Guid userId, CancellationToken cancellationToken) =>
         await dbContext.PriceAlerts.AsNoTracking()
+            .Include(alert => alert.MonitoringState)
             .Where(alert => alert.UserId == userId)
             .OrderByDescending(alert => alert.CreatedAtUtc)
             .ThenBy(alert => alert.Id)
@@ -28,7 +29,8 @@ public sealed class PriceAlertService(StockLabDbContext dbContext, TimeProvider 
             TargetPrice = PriceAlertValidation.NormalizeTargetPrice(targetPrice),
             Status = "Active",
             TriggeredPrice = null,
-            TriggeredAtUtc = null
+            TriggeredAtUtc = null,
+            MonitoringState = new PriceAlertMonitoringState()
         };
         var now = timeProvider.GetUtcNow().UtcDateTime;
         alert.CreatedAtUtc = now;
@@ -74,13 +76,15 @@ public sealed class PriceAlertService(StockLabDbContext dbContext, TimeProvider 
     {
         var alert = await FindOwnedAsync(userId, alertId, cancellationToken);
         if (alert is null) return false;
+        if (alert.MonitoringState is { } state) dbContext.PriceAlertMonitoringStates.Remove(state);
         dbContext.PriceAlerts.Remove(alert);
         await SaveMutationAsync(alert, cancellationToken);
         return true;
     }
 
     private Task<PriceAlert?> FindOwnedAsync(Guid userId, Guid alertId, CancellationToken cancellationToken) =>
-        dbContext.PriceAlerts.SingleOrDefaultAsync(alert => alert.Id == alertId && alert.UserId == userId, cancellationToken);
+        dbContext.PriceAlerts.Include(alert => alert.MonitoringState)
+            .SingleOrDefaultAsync(alert => alert.Id == alertId && alert.UserId == userId, cancellationToken);
 
     private static void EnsureMutable(PriceAlert alert)
     {
@@ -102,6 +106,8 @@ public sealed class PriceAlertService(StockLabDbContext dbContext, TimeProvider 
         }
         catch (DbUpdateConcurrencyException)
         {
+            if (alert.MonitoringState is { } state && dbContext.Entry(state).State == EntityState.Deleted)
+                dbContext.Entry(state).State = EntityState.Detached;
             dbContext.Entry(alert).State = EntityState.Detached;
             throw new PriceAlertUpdateConflictException();
         }
