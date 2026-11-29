@@ -1,4 +1,5 @@
 import { isPositiveAmount } from '../api/decimalAmount'
+import type { PersistedQuoteProvenance } from '../api/marketDataApi'
 
 export type AlertStatus = 'active' | 'triggered' | 'disabled'
 export type AlertCondition = 'above' | 'below'
@@ -8,7 +9,7 @@ export type AlertTerms = {
   targetPrice: string
 }
 
-export type PriceAlert = AlertTerms & {
+export type PriceAlert = AlertTerms & PersistedQuoteProvenance & {
   id: string
   symbol: string
   currency: string

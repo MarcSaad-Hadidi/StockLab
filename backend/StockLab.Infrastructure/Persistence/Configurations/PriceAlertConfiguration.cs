@@ -19,6 +19,10 @@ public sealed class PriceAlertConfiguration : IEntityTypeConfiguration<PriceAler
                 "OR ([Status] IN ('Active', 'Disabled') AND [TriggeredPrice] IS NULL AND [TriggeredAtUtc] IS NULL)");
             table.HasCheckConstraint("CK_PriceAlerts_TriggeredAtUtc", "[TriggeredAtUtc] IS NULL OR [TriggeredAtUtc] >= [CreatedAtUtc]");
             table.HasCheckConstraint("CK_PriceAlerts_UpdatedAtUtc", "[UpdatedAtUtc] >= [CreatedAtUtc]");
+            table.HasCheckConstraint("CK_PriceAlerts_QuoteProvenance",
+                "([QuoteSource] IS NULL AND [QuoteObservedAtUtc] IS NULL) " +
+                "OR ([Status] = 'Triggered' AND [QuoteSource] IS NOT NULL AND [QuoteObservedAtUtc] IS NOT NULL "
+                + "AND [QuoteSource] IN ('TwelveData', 'Mock'))");
         });
         builder.HasKey(alert => alert.Id);
         builder.Property(alert => alert.Symbol).HasColumnType("nvarchar(32)").IsRequired();
@@ -28,6 +32,8 @@ public sealed class PriceAlertConfiguration : IEntityTypeConfiguration<PriceAler
         builder.Property(alert => alert.Status).HasColumnType("varchar(9)").IsRequired();
         builder.Property(alert => alert.TriggeredPrice).HasColumnType("decimal(19,4)");
         builder.Property(alert => alert.TriggeredAtUtc).HasColumnType("datetime2(7)");
+        builder.Property(alert => alert.QuoteSource).HasColumnType("varchar(16)").HasMaxLength(16);
+        builder.Property(alert => alert.QuoteObservedAtUtc).HasColumnType("datetimeoffset(7)");
         builder.Property(alert => alert.CreatedAtUtc).HasColumnType("datetime2(7)");
         builder.Property(alert => alert.UpdatedAtUtc).HasColumnType("datetime2(7)");
         builder.Property(alert => alert.Version).IsRowVersion().HasColumnType("rowversion");

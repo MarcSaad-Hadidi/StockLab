@@ -106,13 +106,17 @@ défaut. `PriceAlertMonitoring:Interval` configure l'intervalle (par exemple
   seuil et le prix enregistré. Les devises doivent correspondre.
 - Le worker attend le premier intervalle, crée un scope par cycle et ne lance
   jamais deux cycles simultanément. Les quotes manquantes ou en erreur sont isolées par symbole.
-- Le passage à `Triggered` enregistre le prix et la date UTC du déclenchement
-  en une seule mise à jour. La version de la ligne empêche deux cycles
+- Le passage à `Triggered` enregistre le prix, la date UTC du déclenchement,
+  la source et la date d'observation du cours en une seule mise à jour.
+  Le cours doit avoir été observé au moment ou après la dernière création,
+  modification ou réactivation de l'alerte. La version de la ligne empêche deux cycles
   d'enregistrer le même déclenchement ou d'appliquer un seuil modifié entre-temps.
 
-Le fournisseur `Mock` reste le défaut hors ligne en Development. Pour tester
-les déclenchements avec ces cours, activez `MarketData:AllowSimulatedData=true`
-sur une base isolée. Avec un fournisseur externe,
+Le fournisseur `Mock` reste le défaut hors ligne en Development.
+L'activation explicite de `MarketData:AllowSimulatedData=true` permet d'exécuter
+des ordres fictifs avec ces cours historiques. Une alerte créée aujourd'hui
+ne peut pas se déclencher sur une observation historique antérieure.
+Avec un fournisseur externe,
 `PriceAlertMonitoring:DailyQuoteBudget` limite le monitoring à 200 lookups par jour
 UTC par défaut, tous utilisateurs et symboles confondus. Après épuisement, les
 symboles restants sont reportés au prochain jour UTC, en reprenant après le dernier
@@ -352,6 +356,13 @@ La configuration de base sélectionne `TwelveData` et exige la clé du site au d
 Pour des cours réels en local, définir `MarketData__Provider=TwelveData` en Development et fournir la clé `TwelveData:Keys:Website` via les user-secrets. En production ou staging, injecter cette clé depuis les secrets de l’environnement : les user-secrets de développement n’y sont pas chargés.
 
 `Mock` est réservé à Development, Testing ou à un scénario explicitement simulé avec `MarketData:AllowSimulatedData=true` (variable `MarketData__AllowSimulatedData`). Ce dernier réglage ne doit pas être activé pour un site destiné à afficher des cours réels. Une clé sélectionnée manquante ou invalide arrête le démarrage ; une erreur Twelve Data reste une indisponibilité et ne déclenche jamais un repli vers Mock ni vers une autre clé.
+
+Pour les ordres et les alertes sur des cours Twelve Data, StockLab exige que le
+fournisseur signale le marché ouvert et que le cours ait été observé dans les
+20 dernières minutes. Le cours reste consultable quand l'exécution est refusée.
+Les nouvelles transactions et alertes déclenchées conservent la source du cours
+et son heure d'observation UTC. Les anciennes lignes sans provenance laissent
+ces champs vides.
 
 Pour les secrets locaux, préférez les user-secrets .NET depuis la racine du dépôt :
 

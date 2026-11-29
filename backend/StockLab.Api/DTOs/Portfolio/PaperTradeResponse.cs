@@ -17,7 +17,9 @@ public sealed record PaperTradeResponse(
     string? AverageCost,
     DateTime ExecutedAtUtc,
     string OrderType,
-    string? LimitPrice)
+    string? LimitPrice,
+    string? QuoteSource,
+    DateTimeOffset? QuoteObservedAtUtc)
 {
     public static PaperTradeResponse From(PaperTradeResult result) => new(
         result.TransactionId,
@@ -32,5 +34,7 @@ public sealed record PaperTradeResponse(
         result.AverageCost?.ToString("0.############################", CultureInfo.InvariantCulture),
         DateTime.SpecifyKind(result.ExecutedAtUtc, DateTimeKind.Utc),
         result.OrderType,
-        result.LimitPrice?.ToString("0.############################", CultureInfo.InvariantCulture));
+        result.LimitPrice?.ToString("0.############################", CultureInfo.InvariantCulture),
+        result.QuoteSource,
+        result.QuoteObservedAtUtc);
 }

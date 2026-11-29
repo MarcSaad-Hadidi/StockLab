@@ -551,6 +551,13 @@ namespace StockLab.Infrastructure.Persistence.Migrations
                         .HasColumnType("char(3)")
                         .HasDefaultValue("USD");
 
+                    b.Property<DateTimeOffset?>("QuoteObservedAtUtc")
+                        .HasColumnType("datetimeoffset(7)");
+
+                    b.Property<string>("QuoteSource")
+                        .HasMaxLength(16)
+                        .HasColumnType("varchar(16)");
+
                     b.Property<string>("Status")
                         .IsRequired()
                         .HasColumnType("varchar(9)");
@@ -590,6 +597,8 @@ namespace StockLab.Infrastructure.Persistence.Migrations
                     b.ToTable("PriceAlerts", null, t =>
                         {
                             t.HasCheckConstraint("CK_PriceAlerts_Condition", "[Condition] IN ('Above', 'Below')");
+
+                            t.HasCheckConstraint("CK_PriceAlerts_QuoteProvenance", "([QuoteSource] IS NULL AND [QuoteObservedAtUtc] IS NULL) OR ([Status] = 'Triggered' AND [QuoteSource] IS NOT NULL AND [QuoteObservedAtUtc] IS NOT NULL AND [QuoteSource] IN ('TwelveData', 'Mock'))");
 
                             t.HasCheckConstraint("CK_PriceAlerts_Status", "[Status] IN ('Active', 'Disabled', 'Triggered')");
 
@@ -635,6 +644,12 @@ namespace StockLab.Infrastructure.Persistence.Migrations
                     b.Property<decimal>("Quantity")
                         .HasColumnType("decimal(19,8)");
 
+                    b.Property<DateTimeOffset?>("QuoteObservedAtUtc")
+                        .HasColumnType("datetimeoffset(7)");
+
+                    b.Property<string>("QuoteSource")
+                        .HasColumnType("varchar(16)");
+
                     b.Property<string>("RequestedSymbol")
                         .HasColumnType("nvarchar(32)");
 
@@ -667,6 +682,8 @@ namespace StockLab.Infrastructure.Persistence.Migrations
                             t.HasCheckConstraint("CK_Transactions_OrderType", "[OrderType] IN ('market', 'limit')");
 
                             t.HasCheckConstraint("CK_Transactions_Quantity", "[Quantity] > 0");
+
+                            t.HasCheckConstraint("CK_Transactions_QuoteProvenance", "([QuoteSource] IS NULL AND [QuoteObservedAtUtc] IS NULL) OR ([QuoteSource] IS NOT NULL AND [QuoteObservedAtUtc] IS NOT NULL AND [QuoteSource] IN ('TwelveData', 'Mock'))");
 
                             t.HasCheckConstraint("CK_Transactions_Side", "[Side] IN ('BUY', 'SELL')");
 

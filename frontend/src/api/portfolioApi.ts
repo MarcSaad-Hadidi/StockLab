@@ -1,6 +1,7 @@
 import { getAuthorizationHeader } from '../auth/authStorage'
 import { handleUnauthorized } from '../auth/handleUnauthorized'
 import { isNonNegativeAmount, isPositiveAmount } from './decimalAmount'
+import { hasValidPersistedQuoteProvenance, type PersistedQuoteProvenance } from './marketDataApi'
 
 export type PortfolioApiPosition = {
   symbol: string
@@ -25,7 +26,7 @@ export type PortfolioApiResponse = {
   initialCapital: string
 }
 
-export type PortfolioApiTransaction = {
+export type PortfolioApiTransaction = PersistedQuoteProvenance & {
   id: string
   side: 'BUY' | 'SELL'
   symbol: string
@@ -128,6 +129,7 @@ function validTransaction(value: unknown): value is PortfolioApiTransaction {
     && isPositiveAmount(value.totalAmount)
     && typeof value.executedAtUtc === 'string'
     && Number.isFinite(Date.parse(value.executedAtUtc))
+    && hasValidPersistedQuoteProvenance(value)
 }
 
 function validHistory(value: unknown): value is TransactionHistoryResponse {

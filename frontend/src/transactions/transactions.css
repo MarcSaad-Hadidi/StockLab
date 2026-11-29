@@ -694,6 +694,12 @@ select:focus-visible {
   white-space: normal;
 }
 
+.transactions-table td > .market-data-provenance {
+  width: auto;
+  justify-content: flex-end;
+  text-align: right;
+}
+
 .table-footer {
   display: flex;
   min-height: 48px;

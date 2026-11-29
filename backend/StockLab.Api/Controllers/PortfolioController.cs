@@ -159,7 +159,9 @@ public sealed class PortfolioController(
                 transaction.Quantity.ToString("0.############################", CultureInfo.InvariantCulture),
                 transaction.ExecutionPrice.ToString("0.############################", CultureInfo.InvariantCulture),
                 transaction.TotalAmount.ToString("0.############", CultureInfo.InvariantCulture),
-                DateTime.SpecifyKind(transaction.ExecutedAtUtc, DateTimeKind.Utc));
+                DateTime.SpecifyKind(transaction.ExecutedAtUtc, DateTimeKind.Utc),
+                transaction.QuoteSource,
+                transaction.QuoteObservedAtUtc);
         }).ToArray();
     }
 
@@ -302,26 +304,13 @@ public sealed class PortfolioController(
                 "invalid_order", "The order amount is outside the supported range."));
         }
 
-        if (request.OrderType == "limit")
-        {
-            var limitPrice = decimal.Round(request.LimitPrice!.Value, 4, MidpointRounding.AwayFromZero);
-            var limitReached = request.Side == "BUY"
-                ? executionPrice <= limitPrice
-                : executionPrice >= limitPrice;
-            if (!limitReached)
-            {
-                return UnprocessableEntity(new ApiErrorResponse(
-                    "limit_not_reached", "The current market price does not meet the limit price."));
-            }
-        }
-
         try
         {
             var result = await paperTradingEngine.ExecuteAsync(
                 userId,
                 portfolioId.Value,
                 new Application.DTOs.Trading.PaperTradeRequest(
-                    request.OrderId, request.Side, tradingSymbol, request.Quantity, executionPrice)
+                    request.OrderId, request.Side, tradingSymbol, request.Quantity, quote)
                 {
                     RequestedSymbol = request.Symbol,
                     OrderType = request.OrderType,
@@ -348,6 +337,12 @@ public sealed class PortfolioController(
                     new ApiErrorResponse("concurrency_conflict", "The portfolio changed while this order was executing.")),
                 PaperTradingFailure.LimitPriceNotReached => UnprocessableEntity(
                     new ApiErrorResponse("limit_not_reached", "The current market price does not meet the limit price.")),
+                PaperTradingFailure.StaleQuote => UnprocessableEntity(
+                    new ApiErrorResponse("stale_quote", "A fresh quote is required to execute this order.")),
+                PaperTradingFailure.MarketClosed => UnprocessableEntity(
+                    new ApiErrorResponse("market_closed", "The market is closed for this listing.")),
+                PaperTradingFailure.SimulationDisabled => UnprocessableEntity(
+                    new ApiErrorResponse("simulation_disabled", "Trading with simulated quotes is disabled.")),
                 _ => BadRequest(new ApiErrorResponse("invalid_order", "The order could not be executed."))
             };
         }

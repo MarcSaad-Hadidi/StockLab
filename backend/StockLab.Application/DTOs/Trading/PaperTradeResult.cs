@@ -16,4 +16,6 @@ public sealed record PaperTradeResult(
     DateTime ExecutedAtUtc,
     string OrderType = "market",
     decimal? LimitPrice = null,
-    string? RequestedSymbol = null);
+    string? RequestedSymbol = null,
+    string? QuoteSource = null,
+    DateTimeOffset? QuoteObservedAtUtc = null);

@@ -214,6 +214,8 @@ with its concurrency token.
 | ExecutionPrice | `decimal(19,4)`, > 0 |
 | TotalAmount | `decimal(27,12)`, > 0 |
 | ExecutedAtUtc | `datetime2(7)` |
+| QuoteSource | nullable `varchar(16)`, `TwelveData` or `Mock` |
+| QuoteObservedAtUtc | nullable `datetimeoffset(7)`, UTC source observation time |
 
 Append-only ledger of successful executions. Quantity is normalized to eight
 decimals and ExecutionPrice to four decimals (midpoints away from zero).
@@ -222,6 +224,8 @@ amount updates cash without further rounding. The minimum positive trade total i
 0.000000000001. At a constant execution price and without fees, cash plus the
 remaining position's value is conserved through split BUY/SELL orders.
 No fees, deposits, short sales or partial fills are modeled in V1.
+New transactions record both quote provenance fields. Both are NULL on legacy
+rows without known provenance.
 OrderId is a stable operation identifier for retries, not a broker order ID.
 The trading API uses the quote's exchange metadata to resolve unqualified and
 qualified aliases to the same Symbol in both Transactions and Holdings. Distinct
@@ -276,6 +280,8 @@ Unique (UserId, Symbol). Rows can be removed independently of holdings and alert
 | Status | `varchar(9)`: Active, Disabled or Triggered |
 | TriggeredPrice | `decimal(19,4)`, NULL unless Triggered; > 0 when present |
 | TriggeredAtUtc | `datetime2(7)`, NULL unless Triggered |
+| QuoteSource | nullable `varchar(16)`, `TwelveData` or `Mock` |
+| QuoteObservedAtUtc | nullable `datetimeoffset(7)`, UTC source observation time |
 | CreatedAtUtc | `datetime2(7)` |
 | UpdatedAtUtc | `datetime2(7)`, >= CreatedAtUtc |
 | Version | `rowversion` |
@@ -284,6 +290,9 @@ CHECK: Triggered requires both trigger fields; other statuses require both NULL.
 TriggeredAtUtc is the UTC time the monitor detected the condition, at or after
 the previous update time. Multiple targets for the same symbol are allowed.
 The monitor shares one quote per symbol and checks currency before comparison.
+An observation must be eligible under the order freshness policy and must be
+at or after the most recent alert creation, edit or activation. New triggers
+record both provenance fields atomically. Both remain NULL on legacy triggers.
 The stored four-decimal quote price must be strictly higher for Above or strictly
 lower for Below. Create another alert to rearm a Triggered rule. The atomic write
 requires Active status and the rowversion read before the quote lookup.

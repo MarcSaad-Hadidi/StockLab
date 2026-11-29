@@ -3,6 +3,7 @@ using Microsoft.Extensions.Logging;
 using StockLab.Application.Alerts;
 using StockLab.Application.DTOs.MarketData;
 using StockLab.Application.Interfaces;
+using StockLab.Application.Trading;
 using StockLab.Infrastructure.Persistence;
 
 namespace StockLab.Infrastructure.Alerts;
@@ -11,6 +12,7 @@ public sealed class PriceAlertMonitoringService(
     StockLabDbContext dbContext,
     IMarketDataProvider marketDataProvider,
     PriceAlertMonitoringBudget budget,
+    MarketQuoteFreshnessPolicy quoteFreshnessPolicy,
     TimeProvider timeProvider,
     ILogger<PriceAlertMonitoringService> logger) : IPriceAlertMonitoringService
 {
@@ -75,7 +77,10 @@ public sealed class PriceAlertMonitoringService(
                 continue;
             }
 
-            var detectedAtUtc = timeProvider.GetUtcNow().UtcDateTime;
+            var detectedAt = timeProvider.GetUtcNow();
+            var triggeredAtUtc = detectedAt.UtcDateTime;
+            var quoteSource = quote.Source?.ToString();
+            var quoteObservedAtUtc = quote.AsOfUtc.ToUniversalTime();
             var currencyMismatchCount = 0;
             foreach (var alert in group)
             {
@@ -85,6 +90,8 @@ public sealed class PriceAlertMonitoringService(
                     continue;
                 }
 
+                if (!quoteFreshnessPolicy.CanTrigger(quote, detectedAt, alert.UpdatedAtUtc)) continue;
+
                 var conditionReached = alert.Condition switch
                 {
                     "Above" => triggerPrice > alert.TargetPrice,
@@ -93,8 +100,6 @@ public sealed class PriceAlertMonitoringService(
                 };
                 if (!conditionReached) continue;
 
-                // The observed quote can predate the alert. Record when this cycle applied the condition.
-                var triggeredAtUtc = detectedAtUtc < alert.UpdatedAtUtc ? alert.UpdatedAtUtc : detectedAtUtc;
                 // A state change or edit since the read invalidates this evaluation, even if the alert is active again.
                 var written = await dbContext.PriceAlerts
                     .Where(current => current.Id == alert.Id && current.Status == "Active" && current.Version == alert.Version)
@@ -102,10 +107,12 @@ public sealed class PriceAlertMonitoringService(
                         .SetProperty(current => current.Status, "Triggered")
                         .SetProperty(current => current.TriggeredPrice, triggerPrice)
                         .SetProperty(current => current.TriggeredAtUtc, triggeredAtUtc)
+                        .SetProperty(current => current.QuoteSource, quoteSource)
+                        .SetProperty(current => current.QuoteObservedAtUtc, quoteObservedAtUtc)
                         .SetProperty(current => current.UpdatedAtUtc, triggeredAtUtc), cancellationToken);
                 if (written == 1)
                     matches.Add(new PriceAlertMatch(alert.Id, alert.UserId, alert.Symbol, alert.Currency,
-                        alert.Condition, alert.TargetPrice, quote.Price, quote.AsOfUtc));
+                        alert.Condition, alert.TargetPrice, quote.Price, quoteObservedAtUtc));
             }
 
             if (currencyMismatchCount > 0)

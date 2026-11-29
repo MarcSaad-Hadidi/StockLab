@@ -1,5 +1,6 @@
 using System.Runtime.ExceptionServices;
 using Microsoft.EntityFrameworkCore;
+using StockLab.Application.DTOs.MarketData;
 using StockLab.Application.DTOs.Trading;
 using StockLab.Application.Exceptions;
 using StockLab.Application.Interfaces;
@@ -12,7 +13,8 @@ namespace StockLab.Infrastructure.Trading;
 public sealed class PaperTradingEngine(
     IDbContextFactory<StockLabDbContext> dbContextFactory,
     TimeProvider timeProvider,
-    IMarketDataProvider marketDataProvider) : IPaperTradingEngine
+    IMarketDataProvider marketDataProvider,
+    MarketQuoteFreshnessPolicy freshnessPolicy) : IPaperTradingEngine
 {
     private const decimal MaxQuantity = 99_999_999_999.99999999m;
     private const decimal MaxMoney = 999_999_999_999_999.9999m;
@@ -81,9 +83,17 @@ public sealed class PaperTradingEngine(
                     return existingResult;
                 }
 
-                var now = timeProvider.GetUtcNow().UtcDateTime;
+                var observedAt = EnsureFreshQuote(request.Quote);
+                if (order.LimitPrice is decimal limitPrice &&
+                    (order.Side == "BUY" ? order.ExecutionPrice > limitPrice : order.ExecutionPrice < limitPrice))
+                {
+                    throw new PaperTradingException(PaperTradingFailure.LimitPriceNotReached);
+                }
+
                 var holding = await ReconcileLegacyHoldingAsync(
-                    dbContext, portfolio, order.Symbol, now, cancellationToken);
+                    dbContext, portfolio, order.Symbol, observedAt.UtcDateTime, cancellationToken);
+                // Legacy listing reconciliation can wait for another provider request.
+                var now = EnsureFreshQuote(request.Quote).UtcDateTime;
 
                 if (order.Side == "BUY")
                 {
@@ -166,7 +176,9 @@ public sealed class PaperTradingEngine(
                     LimitPrice = order.LimitPrice,
                     ExecutionPrice = order.ExecutionPrice,
                     TotalAmount = order.TotalAmount,
-                    ExecutedAtUtc = now
+                    ExecutedAtUtc = now,
+                    QuoteSource = request.Quote.Source!.Value.ToString(),
+                    QuoteObservedAtUtc = request.Quote.AsOfUtc.ToUniversalTime()
                 };
                 dbContext.Transactions.Add(transaction);
                 await dbContext.SaveChangesAsync(cancellationToken);
@@ -318,21 +330,10 @@ public sealed class PaperTradingEngine(
         }
 
         var quantity = decimal.Round(request.Quantity, 8, MidpointRounding.AwayFromZero);
-        var executionPrice = decimal.Round(request.ExecutionPrice, 4, MidpointRounding.AwayFromZero);
+        var executionPrice = decimal.Round(request.Quote.Price, 4, MidpointRounding.AwayFromZero);
         if (quantity <= 0m || executionPrice <= 0m)
         {
             throw new ArgumentException("Quantity and execution price must be positive.");
-        }
-
-        if (orderType == "limit")
-        {
-            var limitReached = side == "BUY"
-                ? executionPrice <= limitPrice!.Value
-                : executionPrice >= limitPrice!.Value;
-            if (!limitReached)
-            {
-                throw new PaperTradingException(PaperTradingFailure.LimitPriceNotReached);
-            }
         }
 
         if (quantity > MaxQuantity || executionPrice > MaxMoney || quantity > MaxMoney / executionPrice)
@@ -350,6 +351,18 @@ public sealed class PaperTradingEngine(
 
         return new NormalizedOrder(
             request.OrderId, side, symbol, requestedSymbol, quantity, orderType, limitPrice, executionPrice, totalAmount);
+    }
+
+    private DateTimeOffset EnsureFreshQuote(StockQuote quote)
+    {
+        var now = timeProvider.GetUtcNow();
+        return freshnessPolicy.Evaluate(quote, now) switch
+        {
+            QuoteActionStatus.Eligible => now,
+            QuoteActionStatus.MarketClosed => throw new PaperTradingException(PaperTradingFailure.MarketClosed),
+            QuoteActionStatus.SimulationDisabled => throw new PaperTradingException(PaperTradingFailure.SimulationDisabled),
+            _ => throw new PaperTradingException(PaperTradingFailure.StaleQuote)
+        };
     }
 
     private static void EnsureSameOrder(Transaction transaction, NormalizedOrder order)
@@ -384,7 +397,9 @@ public sealed class PaperTradingEngine(
             transaction.ExecutedAtUtc,
             transaction.OrderType,
             transaction.LimitPrice,
-            transaction.RequestedSymbol);
+            transaction.RequestedSymbol,
+            transaction.QuoteSource,
+            transaction.QuoteObservedAtUtc);
     }
 
     private sealed record NormalizedOrder(
