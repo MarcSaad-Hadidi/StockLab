@@ -98,19 +98,28 @@ public sealed class AiTradesHistorySqlServerTests
         var results = await Task.WhenAll(Execute(first), Execute(second)).WaitAsync(TimeSpan.FromSeconds(60));
         Assert.Single(results.OfType<AiTradeExecutionResult>());
         var failure = Assert.Single(results.OfType<AiTradeExecutionException>());
-        Assert.Equal(AiTradeExecutionFailure.DecisionAlreadyExecuted, failure.Category);
+        // Recovery from a concurrency conflict may read before the winning transaction commits.
+        Assert.Contains(failure.Category, new[]
+        {
+            AiTradeExecutionFailure.DecisionAlreadyExecuted,
+            AiTradeExecutionFailure.ConcurrencyConflict
+        });
         await using var db = f.CreateDbContext();
         var trade = await db.AiTrades.SingleAsync();
         Assert.Equal(decisionId, trade.AiDecisionId);
         Assert.Equal(90000m, (await db.AiTraderPortfolios.SingleAsync()).CashBalance);
         Assert.Equal(100m, (await db.AiTraderPositions.SingleAsync()).Quantity);
         var winning = trade.OrderId == first.OrderId ? first : second;
+        var losing = trade.OrderId == first.OrderId ? second : first;
         var marketOnRetry = new AiPaperTradingEngineTests.FakeMarket { Quote = _ => throw new HttpRequestException() };
-        var replay = await new AiPaperTradingEngine(f, marketOnRetry, Options.Create(new AiRiskOptions()),
-            new AiCurrentPositionsFixture.Clock()).ExecuteAsync(winning);
+        var engineOnRetry = new AiPaperTradingEngine(f, marketOnRetry, Options.Create(new AiRiskOptions()),
+            new AiCurrentPositionsFixture.Clock());
+        var replay = await engineOnRetry.ExecuteAsync(winning);
         Assert.True(replay.IsIdempotentReplay);
         Assert.Equal(trade.Id, replay.TradeId);
         Assert.Equal(decisionId, replay.DecisionId);
+        var rejected = await Assert.ThrowsAsync<AiTradeExecutionException>(() => engineOnRetry.ExecuteAsync(losing));
+        Assert.Equal(AiTradeExecutionFailure.DecisionAlreadyExecuted, rejected.Category);
         Assert.Empty(marketOnRetry.Calls);
     }
 
