@@ -13,6 +13,7 @@ public sealed class User
     public bool TradeAlerts { get; set; }
     public bool MarketingCommunications { get; set; }
     public bool DarkMode { get; set; }
+    public string PortfolioCurrency { get; set; } = "USD";
     public long SessionVersion { get; set; }
     public byte[]? PasswordResetTokenHash { get; set; }
     public DateTime? PasswordResetExpiresAtUtc { get; set; }

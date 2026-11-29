@@ -92,6 +92,13 @@ builder.Services.AddPriceAlerts();
 builder.Services.AddPriceAlertMonitoring(builder.Configuration);
 builder.Services.AddPaperTrading();
 builder.Services.AddScoped<IPortfolioService, PortfolioService>();
+builder.Services.AddSingleton<BankOfCanadaExchangeRate>();
+builder.Services.AddHttpClient(BankOfCanadaExchangeRate.ClientName, client =>
+{
+    client.BaseAddress = new Uri("https://www.bankofcanada.ca/valet/");
+    client.Timeout = TimeSpan.FromSeconds(5);
+    client.MaxResponseContentBufferSize = 128 * 1024;
+}).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
 builder.Services.AddPersonalPortfolioHistory(builder.Configuration);
 builder.Services.AddAiTraderPortfolio();
 builder.Services.AddAiCurrentPositions();

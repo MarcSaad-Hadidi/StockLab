@@ -10,6 +10,9 @@ import { useProfileData } from './useProfileData'
 import type { UpdateProfileRequest, UserProfile } from '../api/profileApi'
 import type { PreferenceKey } from '../api/preferencesApi'
 import { usePreferences } from '../preferences/preferencesContext'
+import { portfolioCurrencies } from '../api/preferencesApi'
+import { PortfolioCurrencyNotice } from '../portfolio/PortfolioCurrencyNotice'
+import { usePortfolioDisplay } from '../portfolio/usePortfolioDisplay'
 import { PasswordModal } from './PasswordModal'
 import './profile.css'
 
@@ -126,6 +129,8 @@ export default function ProfilePage() {
   const { i18n, t } = useTranslation()
   useEffect(() => { document.title = `${t('profile.title')} | StockLab` }, [i18n.language, t])
   const { profile, capital, loading, loadError, saveError, fieldErrors, saving, sessionWarning, save, saveLanguage, reload, clearSaveErrors } = useProfileData()
+  const preferences = usePreferences()
+  const display = usePortfolioDisplay(capital?.currency)
   const languageSaving = useLanguageSaving(profile?.id)
   const [languageAttempted, setLanguageAttempted] = useState(false)
   const [languageSaved, setLanguageSaved] = useState<{ userId: string; language: UserProfile['preferredLanguage'] } | null>(null)
@@ -185,7 +190,7 @@ export default function ProfilePage() {
           <div className="summary-details">
             <div><span>{t('profile.memberSince')}</span><strong>{profile ? formatDate(profile.createdAtUtc) : '—'}</strong></div>
             <div><span>{t('profile.accountCreated')}</span><strong>{profile ? formatDate(profile.createdAtUtc) : '—'}</strong></div>
-            <div><span>{t('profile.initialCapital')}</span><strong>{formatCurrency(capital?.initialCapital, i18n.language, 2, capital?.currency)}</strong></div>
+            <div><span>{t('profile.initialCapital')}</span><strong>{formatCurrency(display.amount(capital?.initialCapital), i18n.language, 2, display.currency)}</strong></div>
             <div><span>{t('profile.accountStatus')}</span><strong title={t('businessData.unavailable')}>—</strong></div>
           </div>
           <div className="summary-actions">
@@ -240,10 +245,23 @@ export default function ProfilePage() {
               <PreferenceControl preference="emailNotifications" />
               <PreferenceControl preference="tradeAlerts" />
               <PreferenceControl preference="marketingCommunications" />
-              <div className="preference-row select-row"><div><strong>{t('profile.accountCurrency')}</strong><small>{t('profile.accountCurrencyDescription')}</small></div><strong>{capital?.currency ?? '—'}</strong></div>
+              <div className="preference-row select-row">
+                <div><label htmlFor="profile-portfolio-currency"><strong>{t('profile.accountCurrency')}</strong></label><small id="profile-currency-description">{t('profile.accountCurrencyDescription')}</small></div>
+                <span className="currency-select"><select id="profile-portfolio-currency" aria-describedby="profile-currency-description"
+                  disabled={!preferences?.values || preferences.status === 'loading' || preferences.status === 'saving'}
+                  value={preferences?.values?.portfolioCurrency ?? ''}
+                  onChange={event => {
+                    const currency = event.target.value
+                    if (currency === 'USD' || currency === 'CAD') preferences?.saveCurrency(currency)
+                  }}>
+                  <option disabled value="">—</option>
+                  {portfolioCurrencies.map(currency => <option key={currency} value={currency}>{currency}</option>)}
+                </select><Icon name="chevron-down" size={12} /></span>
+              </div>
               <PreferenceControl preference="darkMode" />
             </div>
             <PreferenceFeedback />
+            <PortfolioCurrencyNotice />
             {languageAttempted && saving && <p className="profile-feedback" role="status">{t('profile.saving')}</p>}
             {languageAttempted && saveError && <div className="profile-feedback form-error" role="alert" data-language-feedback>
               <p>{t(`profile.errors.${saveError}`)}</p>

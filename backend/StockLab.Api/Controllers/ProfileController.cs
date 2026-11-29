@@ -104,7 +104,7 @@ public sealed class ProfileController(IUserProfileService userProfileService) : 
         }
     }
 
-    /// <summary>Gets account-owned theme and notification preferences.</summary>
+    /// <summary>Gets account-owned theme, notification and portfolio display preferences.</summary>
     [HttpGet("preferences")]
     [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
     [ProducesResponseType(typeof(UserPreferencesResponse), StatusCodes.Status200OK)]
@@ -129,10 +129,10 @@ public sealed class ProfileController(IUserProfileService userProfileService) : 
             return Unauthorized(new ApiErrorResponse("unauthorized", "Authentication is required."));
 
         var patch = new UserPreferencesPatch(request.EmailNotifications, request.TradeAlerts,
-            request.MarketingCommunications, request.DarkMode);
+            request.MarketingCommunications, request.DarkMode, request.PortfolioCurrency);
         if (!patch.HasChanges)
             return BadRequest(new ApiValidationErrorResponse("validation_error", "The request contains invalid data.",
-                new Dictionary<string, string[]> { ["preferences"] = ["Supply at least one boolean preference."] }));
+                new Dictionary<string, string[]> { ["preferences"] = ["Supply at least one preference."] }));
 
         try
         {
@@ -147,7 +147,7 @@ public sealed class ProfileController(IUserProfileService userProfileService) : 
     }
 
     private static UserPreferencesResponse ToPreferencesResponse(User user) =>
-        new(user.Id, user.EmailNotifications, user.TradeAlerts, user.MarketingCommunications, user.DarkMode);
+        new(user.Id, user.EmailNotifications, user.TradeAlerts, user.MarketingCommunications, user.DarkMode, user.PortfolioCurrency);
 
     private ActionResult<UserProfileResponse> ProfileResult(User user)
     {

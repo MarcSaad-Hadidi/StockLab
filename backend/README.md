@@ -1482,6 +1482,18 @@ notification or marketing sender.
 
 ## Portfolio API
 
+The authenticated `GET` and `PATCH /api/profile/preferences` include the account's
+`portfolioCurrency` (`USD` or `CAD`). Apply `AddPortfolioCurrencyPreference` before
+deploying the API. It initializes existing accounts to `USD`.
+
+Authenticated clients can read `GET /api/portfolio/exchange-rate` for the latest
+published `FXUSDCAD` daily reference from the Bank of Canada's Valet API. The
+response includes `baseCurrency`, `currency`, decimal-string `rate`, `observedOn`,
+and `source`. If a recent valid observation is unavailable, it returns `503`
+with `exchange_rate_unavailable`. The reference is used for display only. Portfolio
+amounts, fills and snapshots are still recorded in USD, and all historical
+displays use the same dated reference as the current portfolio. [Valet API guide](https://www.bankofcanada.ca/valet-api-how-to/)
+
 Human trade responses (`POST /api/portfolio/trades`, recent transactions and
 transaction history) serialize `totalAmount` as a plain decimal **JSON string**,
 for example `"999999989999999.999900000001"`. History summary fields

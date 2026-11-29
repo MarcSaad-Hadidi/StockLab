@@ -8,6 +8,14 @@ export type PortfolioApiPosition = {
   averageCost: string
 }
 
+export type PortfolioExchangeRate = {
+  baseCurrency: 'USD'
+  currency: 'CAD'
+  rate: string
+  observedOn: string
+  source: 'BankOfCanada'
+}
+
 export type PortfolioApiResponse = {
   cashBalance: string
   investedValue: string
@@ -227,6 +235,15 @@ export function createPortfolioApi(
   }
 
   return {
+    async getExchangeRate(signal?: AbortSignal, expectedAuthorization?: string): Promise<PortfolioExchangeRate> {
+      const body = await getJson('/api/portfolio/exchange-rate', signal, expectedAuthorization)
+      if (!record(body) || body.baseCurrency !== 'USD' || body.currency !== 'CAD' || body.source !== 'BankOfCanada'
+        || !isPositiveAmount(body.rate) || typeof body.observedOn !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(body.observedOn)
+        || !Number.isFinite(Date.parse(body.observedOn))) {
+        throw new PortfolioApiError(502, 'invalid_response', messageFor('invalid_response'))
+      }
+      return { baseCurrency: 'USD', currency: 'CAD', source: 'BankOfCanada', rate: body.rate, observedOn: body.observedOn }
+    },
     async getPerformanceHistory(range: PortfolioPerformanceRange, signal?: AbortSignal, expectedAuthorization?: string): Promise<PortfolioPerformanceHistory> {
       const body = await getJson(`/api/portfolio/performance/history?range=${encodeURIComponent(range)}`, signal, expectedAuthorization)
       if (!validPerformanceHistory(body, range))

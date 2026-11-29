@@ -287,6 +287,15 @@ Les réponses documentées sont 200, 401, 404 (`portfolio_not_found`) et 500.
 Une lecture ne crée jamais de portefeuille manquant. Voir le
 [contrat détaillé et les tests](backend/README.md#portfolio-api).
 
+Dans **Profil → Préférences**, l’utilisateur choisit USD (par défaut) ou CAD.
+La préférence est enregistrée sur le compte et restaurée à la connexion. Le CAD
+utilise le dernier taux de référence quotidien disponible de la Banque du Canada,
+affiché avec sa date. Ce même taux est appliqué aux soldes, valorisations, gains
+ou pertes, transactions et observations historiques affichés. La courbe ne mesure
+donc pas les variations historiques du change. Les cotations gardent leur devise
+d’origine et les ordres personnels sont comptabilisés en USD. Si le taux est
+indisponible, le site indique que les montants sont affichés en USD. [Taux de change quotidiens](https://www.bankofcanada.ca/rates/exchange/daily-exchange-rates-/)
+
 #### Ordres et précision comptable
 
 Les ordres personnels `market` et `limit` sont évalués lors de la soumission. Une limite non atteinte produit un rejet : elle ne crée pas d’ordre en attente surveillé en arrière-plan. Le backend vérifie le cash disponible, la quantité détenue et les limites de stockage, puis enregistre cash, position et transaction atomiquement.
