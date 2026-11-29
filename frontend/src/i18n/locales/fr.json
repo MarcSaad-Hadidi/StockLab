@@ -936,6 +936,11 @@
     "personalInformationDescription": "Gérez vos informations personnelles et vos coordonnées.",
     "fullName": "Nom complet",
     "emailAddress": "Adresse e-mail",
+    "validation": {
+      "nameRequired": "Saisissez votre nom complet.",
+      "emailRequired": "Saisissez votre adresse e-mail.",
+      "emailInvalid": "Saisissez une adresse e-mail valide."
+    },
     "password": "Mot de passe",
     "phoneNumber": "Numéro de téléphone",
     "country": "Pays",

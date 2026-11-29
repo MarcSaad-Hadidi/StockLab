@@ -88,7 +88,6 @@ a { text-decoration: none; }
 .profile-feedback button { padding: 5px 10px; }
 .profile-saved { color: var(--sl-dark-green, #278347); font-size: 11px; }
 .profile-unavailable { flex: 0 0 auto; color: var(--sl-dark-muted, #8d99aa); font-size: 12px; }
-.profile-info-row input[aria-invalid="true"] { border-color: #b43b47; }
 .profile-page .simulation-note { text-align: center; line-height: 1.5; }
 .profile-summary-card, .panel { background: var(--sl-dark-surface, #fff); border: 1px solid var(--sl-dark-stroke, #e8edf4); border-radius: 12px; box-shadow: 0 5px 18px rgba(31, 55, 91, .035); }
 .profile-summary-card {
@@ -134,6 +133,9 @@ a { text-decoration: none; }
 .profile-info-row strong { min-width: 0; overflow: hidden; color: var(--sl-dark-text, #34445b); font-size: 9px; font-weight: 700; text-overflow: ellipsis; white-space: nowrap; }
 .profile-info-row input { width: 100%; min-width: 0; height: 29px; padding: 0 8px; color: var(--sl-dark-text, #2b3c54); font-size: 9px; background: var(--sl-dark-surface-raised, #fbfcfe); border: 1px solid var(--sl-dark-stroke, #dce4f1); border-radius: 5px; outline: 0; }
 .profile-info-row input:focus { border-color: #8296f3; box-shadow: 0 0 0 3px rgba(67, 87, 237, .1); }
+.profile-info-row input[aria-invalid="true"] { border-color: var(--sl-dark-red, #b43b47); }
+.profile-field-error { color: var(--sl-dark-red, #b43b47); font-size: 11px; line-height: 1.4; }
+.profile-field-error:not(:empty) { margin-top: 4px; }
 .profile-info-row select { width: 100%; min-width: 0; height: 29px; padding: 0 26px 0 8px; color: var(--sl-dark-text, #2b3c54); font-size: 9px; background: var(--sl-dark-surface-raised, #fbfcfe); border: 1px solid var(--sl-dark-stroke, #dce4f1); border-radius: 5px; outline: 0; appearance: auto; }
 .profile-info-row select:focus { border-color: #8296f3; box-shadow: 0 0 0 3px rgba(67, 87, 237, .1); }
 .row-edit-button { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; padding: 0; color: var(--sl-dark-muted, #8694a9); background: transparent; border: 0; border-radius: 5px; }

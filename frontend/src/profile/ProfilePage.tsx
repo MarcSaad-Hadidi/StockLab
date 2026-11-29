@@ -5,13 +5,16 @@ import { routeFor } from '../navigation/routes'
 import { clearAuthSession } from '../auth/authStorage'
 import { useTranslation } from 'react-i18next'
 import { useLanguageSaving } from '../i18n/languagePreference'
-import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
+import { useEffect, useId, useState, type FormEvent, type ReactNode } from 'react'
 import { useProfileData } from './useProfileData'
 import type { UpdateProfileRequest, UserProfile } from '../api/profileApi'
 import type { PreferenceKey } from '../api/preferencesApi'
 import { usePreferences } from '../preferences/preferencesContext'
 import { PasswordModal } from './PasswordModal'
 import './profile.css'
+
+// Keep the rendered feedback aligned with the HTML email field's format check.
+const emailPattern = /^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/i
 type IconName =
   | 'activity'
   | 'bell'
@@ -71,16 +74,21 @@ function Icon({ name, size = 18 }: { name: IconName; size?: number }) {
   return <svg aria-hidden="true" className="icon" height={size} viewBox="0 0 24 24" width={size}>{paths[name]}</svg>
 }
 
-function ProfileField({ label, value, editing = false, type = 'text', onChange, onEdit, disabled = false, error = false }: {
+function ProfileField({ label, value, editing = false, type = 'text', onChange, onEdit, disabled = false, error = false, validationMessage }: {
   label: string; value: string; editing?: boolean; type?: 'text' | 'email'
-  onChange?: (value: string) => void; onEdit?: () => void; disabled?: boolean; error?: boolean
+  onChange?: (value: string) => void; onEdit?: () => void; disabled?: boolean; error?: boolean; validationMessage?: string
 }) {
   const { t } = useTranslation()
+  const messageId = useId()
   return <div className="profile-info-row">
     <span className="profile-info-label">{label}</span>
-    {editing && onChange ? <input aria-invalid={error} aria-label={label} disabled={disabled}
-      maxLength={type === 'email' ? 254 : 100} onChange={event => onChange(event.target.value)}
-      required type={type} value={value} /> : <strong title={value}>{value}</strong>}
+    {editing && onChange ? <div>
+      <input aria-invalid={error || Boolean(validationMessage)} aria-label={label} disabled={disabled}
+        aria-describedby={validationMessage ? messageId : undefined}
+        maxLength={type === 'email' ? 254 : 100} onChange={event => onChange(event.target.value)}
+        required type={type} value={value} />
+      <div className="profile-field-error" id={messageId} aria-live="polite">{validationMessage}</div>
+    </div> : <strong title={value}>{value}</strong>}
     <button aria-label={t('common.editField', { field: label })} className="row-edit-button"
       disabled={disabled || !onEdit} onClick={onEdit} title={!onEdit ? t('businessData.unavailable') : undefined}
       type="button"><Icon name="edit" size={14} /></button>
@@ -132,6 +140,12 @@ export default function ProfilePage() {
   const canEdit = profile !== null && !loading && !saving && !languageSaving && loadError === null
   const nameError = Object.keys(fieldErrors).some(key => key.toLowerCase() === 'displayname')
   const emailError = saveError === 'email_already_registered' || Object.keys(fieldErrors).some(key => key.toLowerCase() === 'email')
+  const nameMessage = draft.displayName.trim() ? undefined : t('profile.validation.nameRequired')
+  const trimmedEmail = draft.email.trim()
+  const emailMessage = trimmedEmail
+    ? emailPattern.test(trimmedEmail) ? undefined : t('profile.validation.emailInvalid')
+    : t('profile.validation.emailRequired')
+  const canSave = canEdit && editing && !nameMessage && !emailMessage
 
   const openPassword = () => {
     if (!canEdit) return
@@ -148,7 +162,7 @@ export default function ProfilePage() {
   }
   const saveProfile = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
-    if (!canEdit || !draft.displayName.trim()) return
+    if (!canSave) return
     setSaved(false)
     if (await save(draft)) { setEditingProfile(null); setSaved(true) }
   }
@@ -175,7 +189,7 @@ export default function ProfilePage() {
             <div><span>{t('profile.accountStatus')}</span><strong title={t('businessData.unavailable')}>—</strong></div>
           </div>
           <div className="summary-actions">
-            {editing ? <button key="save" className="summary-primary" disabled={!canEdit || !draft.displayName.trim()} form="profile-form" type="submit"><Icon name="edit" size={14} />{t(saving ? 'profile.saving' : 'profile.saveProfile')}</button>
+            {editing ? <button key="save" className="summary-primary" disabled={!canSave} form="profile-form" type="submit"><Icon name="edit" size={14} />{t(saving ? 'profile.saving' : 'profile.saveProfile')}</button>
               : <button key="edit" className="summary-primary" disabled={!canEdit} onClick={beginEditing} type="button"><Icon name="edit" size={14} />{t('profile.editProfile')}</button>}
             <button className="summary-secondary" disabled={!canEdit} onClick={openPassword} type="button"><Icon name="lock" size={14} />{t('profile.changePassword')}</button>
             <button className="summary-logout" onClick={logout} type="button"><Icon name="logout" size={14} />{t('profile.logOut')}</button>
@@ -186,9 +200,9 @@ export default function ProfilePage() {
             <div className="panel-heading"><div><h2 id="personal-info-title">{t('profile.personalInformation')}</h2><p>{t('profile.personalInformationDescription')}</p></div></div>
             <form id="profile-form" onSubmit={saveProfile}>
               <div className="profile-info-list">
-                <ProfileField disabled={!canEdit} editing={editing && profile !== null} error={nameError} label={t('profile.fullName')}
+                <ProfileField disabled={!canEdit} editing={editing && profile !== null} error={nameError} label={t('profile.fullName')} validationMessage={nameMessage}
                   onChange={displayName => { clearSaveErrors('displayName'); setDraft(current => ({ ...current, displayName })) }} onEdit={beginEditing} value={editing && profile ? draft.displayName : profile?.displayName ?? '—'} />
-                <ProfileField disabled={!canEdit} editing={editing && profile !== null} error={emailError} label={t('profile.emailAddress')}
+                <ProfileField disabled={!canEdit} editing={editing && profile !== null} error={emailError} label={t('profile.emailAddress')} validationMessage={emailMessage}
                   onChange={email => { clearSaveErrors('email'); setDraft(current => ({ ...current, email })) }} onEdit={beginEditing} type="email" value={editing && profile ? draft.email : profile?.email ?? '—'} />
                 <ProfileField disabled={!canEdit} label={t('profile.password')} onEdit={openPassword} value={profile ? '••••••••••••' : '—'} />
                 <ProfileField label={t('profile.phoneNumber')} value="—" />
@@ -200,7 +214,7 @@ export default function ProfilePage() {
               </div>}
               {editing && profile && <div className="form-actions">
                 <button className="cancel-button" disabled={saving} onClick={() => { setEditingProfile(null); setSaved(false) }} type="button">{t('common.cancel')}</button>
-                <button className="modal-primary" disabled={!canEdit || !draft.displayName.trim()} type="submit">{t(saving ? 'profile.saving' : 'common.saveChanges')}</button>
+                <button className="modal-primary" disabled={!canSave} type="submit">{t(saving ? 'profile.saving' : 'common.saveChanges')}</button>
               </div>}
               {saved && profile && <p className="profile-saved" role="status">{t('profile.profileSavedToast')}</p>}
             </form>

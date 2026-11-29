@@ -36,6 +36,74 @@ async function mount(component: React.ReactElement) {
 }
 function seed() { window.localStorage.clear(); saveAuthSession(session) }
 
+for (const language of ['en', 'fr'] as const) {
+  test(`Profile updates linked field errors and blocks both save paths in ${language}`, async t => {
+    seed()
+    await setLanguage(language)
+    t.mock.method(profileApi, 'getProfile', async () => profile)
+    t.mock.method(portfolioApi, 'getPortfolio', async () => capital)
+    const put = t.mock.method(profileApi, 'updateProfile', async request => ({ ...profile, ...request }))
+    const { default: Page } = await import('../src/profile/ProfilePage.tsx')
+    const view = await mount(React.createElement(Page))
+    try {
+      await act(async () => view.container.querySelector<HTMLButtonElement>('.summary-primary')!.click())
+      const form = view.container.querySelector<HTMLFormElement>('#profile-form')!
+      const name = form.querySelector<HTMLInputElement>('input[type="text"]')!
+      const email = form.querySelector<HTMLInputElement>('input[type="email"]')!
+      const save = [...view.container.querySelectorAll<HTMLButtonElement>('#profile-form button[type="submit"], button[form="profile-form"]')]
+      assert.equal(save.length, 2)
+      const change = (input: HTMLInputElement, value: string) => act(async () => {
+        Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value')!.set!.call(input, value)
+        input.dispatchEvent(new dom.window.Event('input', { bubbles: true }))
+      })
+      const fieldMessage = (input: HTMLInputElement) => {
+        const id = input.getAttribute('aria-describedby')
+        const message = document.getElementById(id ?? '')
+        assert.ok(message)
+        assert.ok(input.closest('.profile-info-row')?.contains(message))
+        assert.equal(input.getAttribute('aria-invalid'), 'true')
+        return message.textContent
+      }
+      const assertBlocked = async () => {
+        assert.ok(save.every(button => button.disabled))
+        await act(async () => form.dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true })))
+        assert.equal(put.mock.callCount(), 0)
+      }
+      const fullNameRequired = language === 'en' ? 'Enter your full name.' : 'Saisissez votre nom complet.'
+      const emailRequired = language === 'en' ? 'Enter your email address.' : 'Saisissez votre adresse e-mail.'
+      const emailInvalid = language === 'en' ? 'Enter a valid email address.' : 'Saisissez une adresse e-mail valide.'
+
+      assert.ok(save.every(button => !button.disabled))
+      await change(name, '   ')
+      assert.equal(fieldMessage(name), fullNameRequired)
+      await assertBlocked()
+
+      await change(email, 'samira@@example.com')
+      assert.equal(fieldMessage(email), emailInvalid)
+      await change(name, 'Samira Dupont')
+      assert.equal(name.getAttribute('aria-invalid'), 'false')
+      assert.equal(name.hasAttribute('aria-describedby'), false)
+      assert.doesNotMatch(form.textContent!, new RegExp(fullNameRequired))
+      await assertBlocked()
+
+      await change(email, 'samira@-example.com')
+      assert.equal(fieldMessage(email), emailInvalid)
+      await assertBlocked()
+      await change(email, '')
+      assert.equal(fieldMessage(email), emailRequired)
+      await assertBlocked()
+
+      await change(email, 'samira+profile@sub.example.com')
+      assert.equal(email.getAttribute('aria-invalid'), 'false')
+      assert.equal(email.hasAttribute('aria-describedby'), false)
+      assert.ok(save.every(button => !button.disabled))
+      await act(async () => save[0].click())
+      assert.equal(put.mock.callCount(), 1)
+      assert.equal(getAuthSession()?.user.email, 'samira+profile@sub.example.com')
+    } finally { await view.close(); await setLanguage('en') }
+  })
+}
+
 test('Profile blocks the global language selector while identity fields are being edited', async t => {
   seed(); await setLanguage('en')
   t.mock.method(profileApi, 'getProfile', async () => profile)
