@@ -19,7 +19,7 @@ export function MarketShell({
   return (
     <div className="market-shell-frame stocklab-layout">
       <div className="market-app-shell">
-      <Sidebar open={sidebarOpen} onClose={() => setSidebarOpen(false)} />
+      <Sidebar open={sidebarOpen} onClose={() => setSidebarOpen(false)} redirectAfterLogout />
 
       <div className="market-main">
         <TopBar onMenuOpen={() => setSidebarOpen(true)} title={breadcrumb ?? t('market.title')} />

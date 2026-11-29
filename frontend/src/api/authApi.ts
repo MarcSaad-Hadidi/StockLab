@@ -162,6 +162,21 @@ export function createAuthApi(baseUrl: string, fetcher: typeof fetch = fetch) {
         password: requestPayload.password,
       }, validLoginResponse)
     },
+    async logout(accessToken: string): Promise<void> {
+      let response: Response
+      try {
+        response = await fetcher(`${baseUrl.replace(/\/$/, '')}/api/auth/logout`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${accessToken}` },
+          redirect: 'error',
+        })
+      } catch {
+        throw new AuthApiError(0, 'offline', defaultMessage('offline'))
+      }
+      if (response.status !== 204 && response.status !== 401) {
+        throw new AuthApiError(response.status, 'server_error', defaultMessage('server_error'))
+      }
+    },
   }
 }
 

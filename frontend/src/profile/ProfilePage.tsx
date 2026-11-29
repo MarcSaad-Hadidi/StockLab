@@ -2,7 +2,7 @@ import { Sidebar } from '../components/layout/Sidebar'
 import { TopBar } from '../components/layout/TopBar'
 import { formatCurrency, formatDate } from '../i18n/formatters'
 import { routeFor } from '../navigation/routes'
-import { clearAuthSession } from '../auth/authStorage'
+import { useLogout } from '../auth/useLogout'
 import { useTranslation } from 'react-i18next'
 import { useLanguageSaving } from '../i18n/languagePreference'
 import { useEffect, useId, useState, type FormEvent, type ReactNode } from 'react'
@@ -132,6 +132,7 @@ export default function ProfilePage() {
   const preferences = usePreferences()
   const display = usePortfolioDisplay(capital?.currency)
   const languageSaving = useLanguageSaving(profile?.id)
+  const { pending: logoutPending, failed: logoutFailed, logout } = useLogout('profile')
   const [languageAttempted, setLanguageAttempted] = useState(false)
   const [languageSaved, setLanguageSaved] = useState<{ userId: string; language: UserProfile['preferredLanguage'] } | null>(null)
   const [draft, setDraft] = useState<UpdateProfileRequest>({ displayName: '', email: '' })
@@ -171,8 +172,6 @@ export default function ProfilePage() {
     setSaved(false)
     if (await save(draft)) { setEditingProfile(null); setSaved(true) }
   }
-  const logout = () => { clearAuthSession(); window.location.assign(routeFor('logout')) }
-
   return <div className="profile-page stocklab-layout">
     <Sidebar open={sidebarOpen} onClose={() => setSidebarOpen(false)} languageDisabled={editing || passwordOpen} />
     <main className="profile-main">
@@ -185,6 +184,7 @@ export default function ProfilePage() {
             : <button className="cancel-button" onClick={() => { setEditingProfile(null); setSaved(false); reload() }} type="button">{t('marketApi.retry')}</button>}
         </div>}
         {sessionWarning && <p className="profile-feedback form-error" role="alert">{t('profile.sessionWarning')}</p>}
+        {logoutFailed && <p className="profile-feedback form-error" role="alert">{t('common.logout.failed')}</p>}
         <section aria-labelledby="profile-summary-title" className="profile-summary-card">
           <div className="summary-identity"><div><h1 id="profile-summary-title" title={profile?.displayName}>{profile?.displayName ?? '—'}</h1><p title={profile?.email}>{profile?.email ?? '—'}</p></div></div>
           <div className="summary-details">
@@ -197,7 +197,9 @@ export default function ProfilePage() {
             {editing ? <button key="save" className="summary-primary" disabled={!canSave} form="profile-form" type="submit"><Icon name="edit" size={14} />{t(saving ? 'profile.saving' : 'profile.saveProfile')}</button>
               : <button key="edit" className="summary-primary" disabled={!canEdit} onClick={beginEditing} type="button"><Icon name="edit" size={14} />{t('profile.editProfile')}</button>}
             <button className="summary-secondary" disabled={!canEdit} onClick={openPassword} type="button"><Icon name="lock" size={14} />{t('profile.changePassword')}</button>
-            <button className="summary-logout" onClick={logout} type="button"><Icon name="logout" size={14} />{t('profile.logOut')}</button>
+            <button className="summary-logout" disabled={logoutPending} onClick={logout} type="button">
+              <Icon name="logout" size={14} />{t(logoutPending ? 'common.logout.pending' : 'profile.logOut')}
+            </button>
           </div>
         </section>
         <div className="profile-grid">

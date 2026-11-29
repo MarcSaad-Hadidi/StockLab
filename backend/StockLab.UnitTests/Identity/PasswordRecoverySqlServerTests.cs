@@ -38,7 +38,7 @@ public sealed class PasswordRecoverySqlServerTests
         Assert.Null(user.PasswordResetTokenHash);
         Assert.Null(user.PasswordResetExpiresAtUtc);
         Assert.Equal(1, user.SessionVersion);
-        Assert.False(await new UserSessionValidator(fresh).IsCurrentAsync(id, 0, default));
+        Assert.False(await new UserSessionService(fresh).IsCurrentAsync(id, Guid.NewGuid(), 0, default));
         Assert.False(await Service(fresh).ResetAsync(id, Token, "replayed-password", default));
     }
 

@@ -101,6 +101,10 @@
       "profile": "Profil",
       "logout": "Se déconnecter"
     },
+    "logout": {
+      "pending": "Déconnexion…",
+      "failed": "La déconnexion n’a pas pu être confirmée. Réessayez."
+    },
     "days": {
       "mon": "Lun"
     },

@@ -704,7 +704,8 @@ public sealed class UserProfileApiTests
         var token = new JwtSecurityToken(
             issuer: TestIssuer,
             audience: TestAudience,
-            claims: [new Claim(JwtRegisteredClaimNames.Sub, subject), new Claim("session_version", "0")],
+            claims: [new Claim(JwtRegisteredClaimNames.Sub, subject), new Claim("session_version", "0"),
+                new Claim(JwtRegisteredClaimNames.Jti, Guid.NewGuid().ToString("D"))],
             notBefore: issuedAtUtc.AddMinutes(-1).UtcDateTime,
             expires: issuedAtUtc.AddMinutes(30).UtcDateTime,
             signingCredentials: credentials);

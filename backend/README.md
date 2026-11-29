@@ -1360,12 +1360,12 @@ session changes. API tests use isolated SQLite persistence and the actual passwo
 hasher/login services to verify that the old password is rejected and the new one
 works. This test setup does not validate Azure SQL connectivity.
 
-### Session revocation (#255)
+### Account-wide and individual session revocation
 
 New JWTs contain a canonical nonnegative `session_version` claim from the same
 account snapshot whose password was verified. After normal signature, issuer,
-audience and expiry validation, the shared JWT handler checks the single `sub`
-and version against `Users` on each protected request. This also protects AI routes that
+audience and expiry validation, the shared JWT handler checks the single `sub`,
+session version, and unique `jti` on each protected request. This also protects AI routes that
 only use `[Authorize]`. Missing, malformed, duplicate, outdated and unknown-user
 sessions receive the existing safe `401 unauthorized` response. Unexpected session
 store failures return a sanitized 500 and never grant protected access. Public
@@ -1378,16 +1378,24 @@ enforce the session check, while `[AllowAnonymous]` remains public.
 hash upgrades. Password changes advance it in the same save as the hash, with
 concurrency protection; other security operations can revoke all sessions by
 advancing this counter in their account update transaction. Never decrease or
-reset it. No token denylist, refresh tokens or server-side logout endpoint is added.
+reset it.
+
+`POST /api/auth/logout` revokes the authenticated session from a password or
+Google login. The endpoint identifies the session using verified token claims
+and returns 204 after storing the revocation in SQL Server. Each protected
+request checks the pair of user and session IDs. Concurrent requests to revoke
+the same session share one durable row. The row stores the IDs and a UTC
+retention deadline that covers token expiry and clock skew. Successful logout
+requests also prune rows past their retention deadline.
+
 There is no per-instance cache, so separate API instances observe persisted
 revocation on the next authentication check. Requests already authenticated before
 the revocation commits may finish; they are not retroactively cancelled.
 
-Deploy `AddUserSessionVersion` before the updated API. Existing accounts are
-backfilled with zero. JWTs issued before this change lack the required claim,
-so users must sign in again once after deployment. The migration refuses rollback
-once any account has revoked sessions, preserving the counter and migration
-history instead of re-enabling old JWTs through an older binary.
+Deploy migrations before updating the API. Existing valid JWTs already contain
+the session identifier. Rolling back `AddUserSessionRevocations` requires all
+stored revocations to pass their retention deadline. The account-wide migration
+`AddUserSessionVersion` retains its separate rollback protection.
 
 ## User profile
 

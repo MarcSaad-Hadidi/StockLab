@@ -850,6 +850,24 @@ namespace StockLab.Infrastructure.Persistence.Migrations
                         });
                 });
 
+            modelBuilder.Entity("StockLab.Domain.Entities.UserSessionRevocation", b =>
+                {
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid>("SessionId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTime>("RetainUntilUtc")
+                        .HasColumnType("datetime2");
+
+                    b.HasKey("UserId", "SessionId");
+
+                    b.HasIndex("RetainUntilUtc");
+
+                    b.ToTable("UserSessionRevocations", (string)null);
+                });
+
             modelBuilder.Entity("StockLab.Domain.Entities.Watchlist", b =>
                 {
                     b.Property<Guid>("Id")
@@ -997,6 +1015,15 @@ namespace StockLab.Infrastructure.Persistence.Migrations
                         .IsRequired();
 
                     b.Navigation("Portfolio");
+                });
+
+            modelBuilder.Entity("StockLab.Domain.Entities.UserSessionRevocation", b =>
+                {
+                    b.HasOne("StockLab.Domain.Entities.User", null)
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.NoAction)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("StockLab.Domain.Entities.Watchlist", b =>

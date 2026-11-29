@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.RateLimiting;
+using StockLab.Api.Authentication;
 using StockLab.Api.Configuration;
 using StockLab.Api.DTOs;
 using StockLab.Api.DTOs.Auth;
@@ -15,7 +16,8 @@ namespace StockLab.Api.Controllers;
 public sealed class AuthController(
     IUserRegistrationService userRegistrationService,
     IUserLoginService userLoginService,
-    IAccessTokenService accessTokenService) : ControllerBase
+    IAccessTokenService accessTokenService,
+    IUserSessionService sessions) : ControllerBase
 {
     /// <summary>Creates a user account.</summary>
     [HttpPost("register")]
@@ -71,5 +73,20 @@ public sealed class AuthController(
             "Bearer",
             accessToken.ExpiresAtUtc,
             new LoginUserIdentityResponse(user.Id, user.DisplayName, user.Email, user.PreferredLanguage)));
+    }
+
+    /// <summary>Revokes the bearer session used for this request.</summary>
+    [HttpPost("logout")]
+    [Authorize]
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
+    [ProducesResponseType(typeof(ApiErrorResponse), StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(typeof(ApiErrorResponse), StatusCodes.Status500InternalServerError)]
+    public async Task<IActionResult> LogoutAsync(CancellationToken cancellationToken)
+    {
+        if (HttpContext.Features.Get<ValidatedSession>() is not { } session)
+            return Unauthorized(new ApiErrorResponse("unauthorized", "Authentication is required."));
+
+        await sessions.RevokeAsync(session.UserId, session.SessionId, session.RetainUntilUtc, cancellationToken);
+        return NoContent();
     }
 }
