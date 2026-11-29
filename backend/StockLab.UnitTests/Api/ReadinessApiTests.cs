@@ -149,7 +149,8 @@ public sealed class ReadinessApiTests
 
     private static string ValidOptionalToken() => new JwtSecurityTokenHandler().WriteToken(new JwtSecurityToken(
         "StockLab.Readiness.Tests", "StockLab.Readiness.Tests",
-        [new Claim("sub", Guid.NewGuid().ToString("D")), new Claim("session_version", "0")],
+        [new Claim("sub", Guid.NewGuid().ToString("D")), new Claim("session_version", "0"),
+            new Claim(JwtRegisteredClaimNames.Jti, Guid.NewGuid().ToString("D"))],
         DateTime.UtcNow.AddMinutes(-1), DateTime.UtcNow.AddMinutes(10),
         new SigningCredentials(new SymmetricSecurityKey(Encoding.UTF8.GetBytes(SigningKey)), SecurityAlgorithms.HmacSha256)));
 

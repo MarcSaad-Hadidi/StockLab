@@ -31,6 +31,7 @@ public sealed class SqlServerReadinessHealthCheck(IServiceScopeFactory scopes) :
             // An open connection/migration history alone cannot establish that authentication can read its schema.
             // This bounded projection contains no account identity or password data, including on an empty database.
             await db.Users.AsNoTracking().Select(user => user.SessionVersion).Take(1).ToArrayAsync(cancellationToken);
+            await db.UserSessionRevocations.AsNoTracking().Select(row => row.RetainUntilUtc).Take(1).ToArrayAsync(cancellationToken);
             return HealthCheckResult.Healthy();
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)

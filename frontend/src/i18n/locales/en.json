@@ -101,6 +101,10 @@
       "profile": "Profile",
       "logout": "Logout"
     },
+    "logout": {
+      "pending": "Signing out…",
+      "failed": "We couldn’t confirm sign-out. Try again."
+    },
     "days": {
       "mon": "Mon"
     },

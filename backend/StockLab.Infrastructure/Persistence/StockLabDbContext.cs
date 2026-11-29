@@ -7,6 +7,7 @@ namespace StockLab.Infrastructure.Persistence;
 public class StockLabDbContext(DbContextOptions<StockLabDbContext> options) : DbContext(options)
 {
     public DbSet<User> Users => Set<User>();
+    public DbSet<UserSessionRevocation> UserSessionRevocations => Set<UserSessionRevocation>();
     public DbSet<Portfolio> Portfolios => Set<Portfolio>();
     public DbSet<PortfolioValuationSnapshot> PortfolioValuationSnapshots => Set<PortfolioValuationSnapshot>();
     public DbSet<Holding> Holdings => Set<Holding>();

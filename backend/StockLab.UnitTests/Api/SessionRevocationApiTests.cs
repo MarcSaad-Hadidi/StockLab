@@ -5,6 +5,7 @@ using System.Security.Claims;
 using System.Text;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.Extensions.Options;
@@ -17,6 +18,60 @@ namespace StockLab.UnitTests.Api;
 
 public sealed partial class UserLoginApiTests
 {
+    [Fact]
+    public async Task Logout_revokes_only_the_authenticated_session()
+    {
+        await using var fixture = await LoginFixture.CreateAsync(loginPermitLimit: 100);
+        await RegisterAsync(fixture, "Session owner", "sessions@example.com", "old-password");
+        await RegisterAsync(fixture, "Other owner", "other-session@example.com", "other-password");
+        var first = await LoginAndReadTokenAsync(fixture, "sessions@example.com", "old-password");
+        var second = await LoginAndReadTokenAsync(fixture, "sessions@example.com", "old-password");
+        var other = await LoginAndReadTokenAsync(fixture, "other-session@example.com", "other-password");
+        using (var before = await SessionGetAsync(fixture, first)) Assert.Equal(HttpStatusCode.OK, before.StatusCode);
+
+        using (var response = await SessionLogoutAsync(fixture, first))
+            Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
+        using (var retry = await SessionLogoutAsync(fixture, first))
+            Assert.Equal(HttpStatusCode.Unauthorized, retry.StatusCode);
+
+        foreach (var path in new[] { "/tests/auth-protected", "/api/profile", "/api/portfolio", "/api/alerts" })
+        {
+            using var rejected = await SessionGetAsync(fixture, first, path);
+            Assert.Equal(HttpStatusCode.Unauthorized, rejected.StatusCode);
+        }
+        foreach (var token in new[] { second, other })
+        {
+            using var stillValid = await SessionGetAsync(fixture, token);
+            Assert.Equal(HttpStatusCode.OK, stillValid.StatusCode);
+        }
+
+        using var changed = await SessionPasswordAsync(fixture, second, "old-password", "new-password");
+        Assert.Equal(HttpStatusCode.NoContent, changed.StatusCode);
+        using var globallyRevoked = await SessionGetAsync(fixture, second);
+        Assert.Equal(HttpStatusCode.Unauthorized, globallyRevoked.StatusCode);
+    }
+
+    [Fact]
+    public async Task Logout_requires_an_authenticated_session()
+    {
+        await using var fixture = await LoginFixture.CreateAsync();
+        using var response = await fixture.Client.PostAsync("/api/auth/logout", null);
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task Logout_does_not_claim_success_when_the_revocation_cannot_be_persisted()
+    {
+        await using var fixture = await LoginFixture.CreateAsync(saveChangesInterceptor: new LogoutSaveFailure());
+        await RegisterAsync(fixture, "Session owner", "sessions@example.com", "old-password");
+        var token = await LoginAndReadTokenAsync(fixture, "sessions@example.com", "old-password");
+
+        using var logout = await SessionLogoutAsync(fixture, token);
+        Assert.Equal(HttpStatusCode.InternalServerError, logout.StatusCode);
+        using var stillValid = await SessionGetAsync(fixture, token);
+        Assert.Equal(HttpStatusCode.OK, stillValid.StatusCode);
+    }
+
     [Fact]
     public async Task Password_change_revokes_every_old_session_but_preserves_other_accounts_and_fresh_login()
     {
@@ -198,7 +253,7 @@ public sealed partial class UserLoginApiTests
     {
         await using var fixture = await LoginFixture.CreateAsync(loginPermitLimit: 100);
         var id = await RegisterAsync(fixture, "Session owner", "sessions@example.com", "old-password");
-        var claims = new List<Claim> { new("session_version", "0") };
+        var claims = new List<Claim> { new("session_version", "0"), new(JwtRegisteredClaimNames.Jti, Guid.NewGuid().ToString("D")) };
         if (kind != "missing") claims.Add(new(JwtRegisteredClaimNames.Sub,
             kind == "empty" ? Guid.Empty.ToString("D") : kind == "malformed" ? "not-an-id" : id.ToString("D")));
         if (kind == "duplicate") claims.Add(new(JwtRegisteredClaimNames.Sub, id.ToString("D")));
@@ -223,7 +278,8 @@ public sealed partial class UserLoginApiTests
     {
         await using var fixture = await LoginFixture.CreateAsync(loginPermitLimit: 100);
         var id = await RegisterAsync(fixture, "Session owner", "sessions@example.com", "old-password");
-        var claims = new List<Claim> { new(JwtRegisteredClaimNames.Sub, id.ToString("D")) };
+        var claims = new List<Claim> { new(JwtRegisteredClaimNames.Sub, id.ToString("D")),
+            new(JwtRegisteredClaimNames.Jti, Guid.NewGuid().ToString("D")) };
         if (version is not null)
             foreach (var item in version.Split(',')) claims.Add(new Claim("session_version", item));
         var token = new JwtSecurityToken(TestIssuer, TestAudience, claims,
@@ -236,6 +292,27 @@ public sealed partial class UserLoginApiTests
         var fresh = await LoginAndReadTokenAsync(fixture, "sessions@example.com", "old-password");
         using var accepted = await SessionGetAsync(fixture, fresh);
         Assert.Equal(HttpStatusCode.OK, accepted.StatusCode);
+    }
+
+    [Theory]
+    [InlineData("missing")]
+    [InlineData("empty")]
+    [InlineData("malformed")]
+    [InlineData("duplicate")]
+    public async Task A_session_requires_one_nonempty_session_identifier(string kind)
+    {
+        await using var fixture = await LoginFixture.CreateAsync();
+        var id = await RegisterAsync(fixture, "Session owner", "sessions@example.com", "old-password");
+        var claims = new List<Claim> { new(JwtRegisteredClaimNames.Sub, id.ToString("D")), new("session_version", "0") };
+        if (kind != "missing")
+            claims.Add(new(JwtRegisteredClaimNames.Jti,
+                kind == "empty" ? Guid.Empty.ToString("D") : kind == "malformed" ? "invalid" : Guid.NewGuid().ToString("D")));
+        if (kind == "duplicate") claims.Add(new(JwtRegisteredClaimNames.Jti, Guid.NewGuid().ToString("D")));
+        var signed = new JwtSecurityToken(TestIssuer, TestAudience, claims,
+            fixture.ExpectedUtcNow.UtcDateTime.AddMinutes(-1), fixture.ExpectedUtcNow.UtcDateTime.AddMinutes(30),
+            new SigningCredentials(new SymmetricSecurityKey(Encoding.UTF8.GetBytes(TestSigningKey)), SecurityAlgorithms.HmacSha256));
+        using var rejected = await SessionGetAsync(fixture, new JwtSecurityTokenHandler().WriteToken(signed));
+        Assert.Equal(HttpStatusCode.Unauthorized, rejected.StatusCode);
     }
 
     private static async Task<HttpResponseMessage> SessionGetAsync(LoginFixture fixture, string token, string path = "/tests/auth-protected")
@@ -251,6 +328,24 @@ public sealed partial class UserLoginApiTests
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
         request.Content = Json(JsonSerializer.Serialize(new { currentPassword, newPassword, confirmPassword = newPassword }));
         return await fixture.Client.SendAsync(request);
+    }
+
+    private static async Task<HttpResponseMessage> SessionLogoutAsync(LoginFixture fixture, string token)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/api/auth/logout");
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        return await fixture.Client.SendAsync(request);
+    }
+
+    private sealed class LogoutSaveFailure : SaveChangesInterceptor
+    {
+        public override ValueTask<InterceptionResult<int>> SavingChangesAsync(DbContextEventData eventData,
+            InterceptionResult<int> result, CancellationToken cancellationToken = default)
+        {
+            if (eventData.Context!.ChangeTracker.Entries<UserSessionRevocation>().Any(entry => entry.State == EntityState.Added))
+                throw new DbUpdateException("Simulated revocation write failure.");
+            return new(result);
+        }
     }
 
     private sealed class RevocationDuringVerificationHasher : IPasswordHasher<User>

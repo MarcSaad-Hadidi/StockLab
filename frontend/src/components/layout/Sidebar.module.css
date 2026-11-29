@@ -35,6 +35,8 @@
 .item:hover { color: var(--sl-dark-accent, #2f5fd2); background: var(--sl-dark-surface-raised, #f2f6ff); transform: translateX(2px); }
 .item.active { color: var(--sl-dark-accent, #2f7bf0); font-weight: 700; background: var(--sl-dark-accent-bg, #e9eeff); }
 .button { background: transparent; }
+.button:disabled { opacity: .5; cursor: wait; transform: none; }
+.logoutError { margin: 0 10px 4px; color: var(--sl-dark-red, #b42318); font-size: 12px; }
 .footer { margin-top: auto; padding: 14px 10px 0; border-top: 1px solid var(--sl-dark-stroke, #e8edf4); }
 .footer p { margin: 0; color: var(--sl-dark-muted, #a8b2c2); font-size: 9px; }
 

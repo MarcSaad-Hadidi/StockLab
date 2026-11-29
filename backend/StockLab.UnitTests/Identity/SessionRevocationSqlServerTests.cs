@@ -15,6 +15,7 @@ public sealed class SessionRevocationSqlServerTests
 {
     private const string PreviousMigration = "20261031191523_AddUserPreferredLanguage";
     private const string SessionVersionMigration = "20261031205259_AddUserSessionVersion";
+    private const string BeforeIndividualRevocation = "20261129203318_AddPriceAlertMonitoringState";
 
     [LocalDbFact]
     public async Task Migration_backfills_existing_accounts_and_refuses_to_discard_revocations_on_rollback()
@@ -66,8 +67,58 @@ public sealed class SessionRevocationSqlServerTests
         Assert.NotNull(stored.PasswordHash);
         Assert.Equal(PasswordVerificationResult.Success, hasher.VerifyHashedPassword(stored, stored.PasswordHash, "winner-password"));
         Assert.Equal(PasswordVerificationResult.Failed, hasher.VerifyHashedPassword(stored, stored.PasswordHash, "loser-password"));
-        Assert.False(await new UserSessionValidator(fresh).IsCurrentAsync(account.Id, 0, default));
-        Assert.True(await new UserSessionValidator(fresh).IsCurrentAsync(account.Id, 1, default));
+        var sessions = new UserSessionService(fresh);
+        var sessionId = Guid.NewGuid();
+        Assert.False(await sessions.IsCurrentAsync(account.Id, sessionId, 0, default));
+        Assert.True(await sessions.IsCurrentAsync(account.Id, sessionId, 1, default));
+    }
+
+    [LocalDbFact]
+    public async Task Concurrent_logout_persists_one_revocation_and_prunes_expired_rows()
+    {
+        await using var fixture = new Fixture();
+        await using var first = fixture.Context();
+        await first.Database.MigrateAsync();
+        var now = DateTime.UtcNow;
+        var account = new User
+        {
+            Id = Guid.NewGuid(), DisplayName = "Session owner", Email = "logout@example.test",
+            NormalizedEmail = "LOGOUT@EXAMPLE.TEST", PasswordHash = "test-only-hash",
+            CreatedAtUtc = now, UpdatedAtUtc = now
+        };
+        first.Users.Add(account);
+        await first.SaveChangesAsync();
+        first.UserSessionRevocations.Add(new UserSessionRevocation
+        {
+            UserId = account.Id, SessionId = Guid.NewGuid(), RetainUntilUtc = now.AddHours(-1)
+        });
+        await first.SaveChangesAsync();
+
+        var sessionId = Guid.NewGuid();
+        var retainUntil = now.AddHours(1);
+        await using var second = fixture.Context();
+        await Task.WhenAll(
+            new UserSessionService(first).RevokeAsync(account.Id, sessionId, retainUntil, default),
+            new UserSessionService(second).RevokeAsync(account.Id, sessionId, retainUntil, default));
+
+        await using var fresh = fixture.Context();
+        var revoked = Assert.Single(await fresh.UserSessionRevocations.AsNoTracking().ToListAsync());
+        Assert.Equal(sessionId, revoked.SessionId);
+        Assert.Equal(retainUntil, revoked.RetainUntilUtc);
+        var sessions = new UserSessionService(fresh);
+        Assert.False(await sessions.IsCurrentAsync(account.Id, sessionId, 0, default));
+        Assert.True(await sessions.IsCurrentAsync(account.Id, Guid.NewGuid(), 0, default));
+        Assert.Equal(0, await fresh.Users.Select(user => user.SessionVersion).SingleAsync());
+
+        var refused = await Assert.ThrowsAsync<SqlException>(() =>
+            fresh.GetService<IMigrator>().MigrateAsync(BeforeIndividualRevocation));
+        Assert.Contains("session revocations", refused.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.False(await sessions.IsCurrentAsync(account.Id, sessionId, 0, default));
+
+        await fresh.UserSessionRevocations.ExecuteUpdateAsync(setters =>
+            setters.SetProperty(row => row.RetainUntilUtc, now.AddHours(-1)));
+        await fresh.GetService<IMigrator>().MigrateAsync(BeforeIndividualRevocation);
+        Assert.Equal(BeforeIndividualRevocation, (await fresh.Database.GetAppliedMigrationsAsync()).Last());
     }
 
     private sealed class Fixture : IAsyncDisposable

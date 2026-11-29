@@ -95,6 +95,18 @@ without changing passwords, sessions, profiles or financial data. Migration
 `AddPasswordRecovery` Down drops only these three columns, invalidating outstanding
 links; it preserves existing password hashes and session revocations.
 
+### UserSessionRevocations
+
+| Column | Type / constraint |
+| --- | --- |
+| UserId | FK Users.Id, part of the primary key |
+| SessionId | `uniqueidentifier`, the signed JWT identifier and the other part of the primary key |
+| RetainUntilUtc | `datetime2`, indexed UTC deadline covering JWT expiry and clock skew |
+
+One row per revoked session. Protected requests check this pair and the owner's
+session version. Logout creates the row and prunes expired records. Downgrading
+the migration is blocked while any row is still within its retention period.
+
 Google authentication (#299), migration `20261115035556_AddGoogleAuthentication`,
 makes PasswordHash nullable and adds GoogleSubject without changing existing
 accounts or portfolios. CHECK constraints require at least one authentication

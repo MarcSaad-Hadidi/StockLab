@@ -134,7 +134,8 @@ internal sealed class AiTraderApiFixture(AiCurrentPositionsFixture database,
     {
         var now = DateTime.UtcNow;
         var token = new JwtSecurityToken(Issuer, Audience,
-            [new Claim(JwtRegisteredClaimNames.Sub, (userId ?? DefaultUserId).ToString()), new Claim("session_version", "0")],
+            [new Claim(JwtRegisteredClaimNames.Sub, (userId ?? DefaultUserId).ToString()), new Claim("session_version", "0"),
+                new Claim(JwtRegisteredClaimNames.Jti, Guid.NewGuid().ToString("D"))],
             notBefore: now.AddHours(-2), expires: expired ? now.AddHours(-1) : now.AddMinutes(30),
             signingCredentials: new SigningCredentials(new SymmetricSecurityKey(Encoding.UTF8.GetBytes(
                 invalidSignature ? "another-test-only-key-at-least-32-bytes" : SigningKey)), SecurityAlgorithms.HmacSha256));
