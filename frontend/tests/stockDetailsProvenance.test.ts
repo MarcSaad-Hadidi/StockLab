@@ -23,42 +23,49 @@ const quote: StockQuote = { symbol: 'AAPL', name: 'Apple Inc.', exchange: 'NASDA
   averageVolume: null, isMarketOpen: false, fiftyTwoWeek: null }
 
 for (const language of ['en', 'fr']) {
-  for (const source of ['Mock', 'TwelveData', undefined] as const) {
-    test(`Key Metrics retains the actual ${source ?? 'unknown'} quote source and dates in ${language}`, async () => {
+  for (const tab of ['keyMetrics', 'forecast', 'insights']) {
+    test(`${tab} attributes quote data to its actual provider in ${language}`, async () => {
       await i18n.changeLanguage(language)
-      const html = renderToStaticMarkup(React.createElement(StockDataPanel, { tab: 'keyMetrics', quote: { ...quote, source } }))
-      const page = new JSDOM(html).window.document
-      const provenance = page.querySelector('[data-market-provenance]')
-      assert.ok(provenance, 'quote provenance must be explicit beside the displayed metrics')
-      const text = provenance.textContent!
-      assert.ok(text.includes(source === 'Mock' ? i18n.t('marketProvenance.mock')
-        : source === 'TwelveData' ? 'Twelve Data' : i18n.t('marketProvenance.unknownSource')))
-      if (source !== 'TwelveData') assert.doesNotMatch(page.body.textContent!, /Twelve Data/)
-      assert.deepEqual([...provenance.querySelectorAll('time')].map(time => time.dateTime),
-        [quote.asOfUtc, quote.receivedAtUtc])
-      assert.match(page.body.textContent!, language === 'en' ? /140\.00/ : /140,00/)
-      assert.match(page.body.textContent!, /1[,.\s\u202f]?234/)
+      for (const [source, label] of [
+        ['Mock', i18n.t('marketProvenance.mock')], ['TwelveData', 'Twelve Data'],
+        ['AlphaVantage', 'Alpha Vantage'], [undefined, i18n.t('marketProvenance.unknownSource')],
+      ] as const) {
+        const html = renderToStaticMarkup(React.createElement(StockDataPanel, { tab, quote: { ...quote, source } }))
+        const page = new JSDOM(html).window.document
+        const provenance = page.querySelector('[data-market-provenance]')
+        assert.ok(provenance, 'quote provenance must be explicit beside the displayed metrics')
+        assert.ok(provenance.textContent!.includes(label))
+        if (source !== 'TwelveData') assert.doesNotMatch(page.body.textContent!, /Twelve Data/)
+        assert.deepEqual([...provenance.querySelectorAll('time')].map(time => time.dateTime),
+          [quote.asOfUtc, quote.receivedAtUtc])
+        if (tab === 'keyMetrics') {
+          assert.match(page.body.textContent!, language === 'en' ? /140\.00/ : /140,00/)
+          assert.match(page.body.textContent!, /1[,.\s\u202f]?234/)
+        }
+      }
+    })
+    test(`${tab} reports unavailable provenance for missing quote and company data in ${language}`, async () => {
+      await i18n.changeLanguage(language)
+      const page = new JSDOM(renderToStaticMarkup(React.createElement(StockDataPanel, { tab }))).window.document
+      const sources = [...page.querySelectorAll('[data-market-provenance]')]
+      assert.equal(sources.length, 2)
+      assert.ok(sources.every(source => source.textContent!.includes(i18n.t('marketProvenance.unknownSource'))))
+      assert.ok(sources[0].textContent!.includes(i18n.t('marketProvenance.unknownObservation')))
+      assert.doesNotMatch(page.body.textContent!, /Twelve Data|Alpha Vantage/)
+      assert.equal(page.querySelector('time'), null)
+    })
+    test(`${tab} distinguishes the simulated quote from Alpha Vantage company data in ${language}`, async () => {
+      await i18n.changeLanguage(language)
+      const fundamentals = { symbol: 'AAPL', marketCap: 123456, peRatio: 12, epsTtm: null, dividendYield: null,
+        beta: null, analystTargetPrice: 160, analystRatings: null }
+      const page = new JSDOM(renderToStaticMarkup(React.createElement(StockDataPanel,
+        { tab, quote: { ...quote, source: 'Mock' }, fundamentals }))).window.document
+      const sources = [...page.querySelectorAll('[data-market-provenance]')]
+      assert.equal(sources.length, 2)
+      assert.ok(sources[0].textContent!.includes(i18n.t('marketProvenance.mock')))
+      assert.match(sources[1].textContent!, /Alpha Vantage/)
+      assert.doesNotMatch(sources[0].textContent!, /Alpha Vantage/)
+      assert.doesNotMatch(page.body.textContent!, /Twelve Data/)
     })
   }
-  test(`a missing quote has unavailable provenance instead of a fictitious Twelve Data attribution in ${language}`, async () => {
-    await i18n.changeLanguage(language)
-    const page = new JSDOM(renderToStaticMarkup(React.createElement(StockDataPanel, { tab: 'keyMetrics' }))).window.document
-    assert.doesNotMatch(page.body.textContent!, /Twelve Data/)
-    assert.ok(page.body.textContent!.includes(i18n.t('marketProvenance.unknownSource')))
-    assert.ok(page.body.textContent!.includes(i18n.t('marketProvenance.unknownObservation')))
-    assert.equal(page.querySelector('time'), null)
-  })
-  test(`company ratios retain their separate Alpha Vantage source only after loading in ${language}`, async () => {
-    await i18n.changeLanguage(language)
-    const fundamentals = { symbol: 'AAPL', marketCap: 123456, peRatio: 12, epsTtm: null, dividendYield: null,
-      beta: null, analystTargetPrice: null, analystRatings: null }
-    const page = new JSDOM(renderToStaticMarkup(React.createElement(StockDataPanel,
-      { tab: 'keyMetrics', quote: { ...quote, source: 'Mock' }, fundamentals }))).window.document
-    const sources = [...page.querySelectorAll('[data-market-provenance]')]
-    assert.equal(sources.length, 2)
-    assert.ok(sources[0].textContent!.includes(i18n.t('marketProvenance.mock')))
-    assert.match(sources[1].textContent!, /Alpha Vantage/)
-    assert.doesNotMatch(sources[0].textContent!, /Alpha Vantage/)
-    assert.doesNotMatch(page.body.textContent!, /Twelve Data/)
-  })
 }
