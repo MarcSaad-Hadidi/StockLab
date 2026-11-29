@@ -99,6 +99,11 @@ défaut. `PriceAlertMonitoring:Interval` configure l'intervalle (par exemple
 `"00:01:00"` dans `backend/StockLab.Api/appsettings.json` ou via
 `PriceAlertMonitoring__Interval`). La valeur est validée au démarrage.
 
+Définissez `PriceAlertMonitoring:Enabled=false` (ou `PriceAlertMonitoring__Enabled=false`)
+et redémarrez le backend pour arrêter la surveillance. Par défaut, elle est
+activée avec Twelve Data. Avec Mock, elle exige `MarketData:AllowSimulatedData=true`,
+même si la surveillance est explicitement activée.
+
 - Au plus une quote par symbole et par cycle, partagée entre tous les utilisateurs
   et toutes les conditions, via le pipeline de cache, déduplication et limitation du débit.
 - `Above` exige un prix strictement supérieur à la cible et `Below` un prix

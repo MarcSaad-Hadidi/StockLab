@@ -1,18 +1,22 @@
 using System.Collections.Concurrent;
+using System.Net.Http.Json;
 using System.Threading.Channels;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
+using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using StockLab.Application.Interfaces;
 using StockLab.Infrastructure.Alerts;
 using StockLab.Infrastructure.MarketData;
 using StockLab.Infrastructure.Persistence;
+using StockLab.UnitTests.MarketData;
 using Xunit.Abstractions;
 
 namespace StockLab.UnitTests.Alerts;
@@ -20,29 +24,65 @@ namespace StockLab.UnitTests.Alerts;
 public sealed class PriceAlertMonitoringCompositionTests(ITestOutputHelper output)
 {
     [Theory]
-    [InlineData(true, 200, 2, 3, 0)]
-    [InlineData(true, 1, 1, 2, 1)]
-    [InlineData(false, 200, 0, 0, 0)]
-    public async Task Api_runs_periodic_monitoring_with_configured_mock_pipeline_and_three_alerts(
-        bool allowSimulatedData, int dailyBudget, int expectedQuotes, int expectedMatches, int expectedDeferred)
+    [InlineData("TwelveData", false, null, 200, 2, 3, 0)]
+    [InlineData("TwelveData", false, true, 200, 2, 3, 0)]
+    [InlineData("TwelveData", false, false, 200, 0, 0, 0)]
+    [InlineData("Mock", false, null, 200, 0, 0, 0)]
+    [InlineData("Mock", false, true, 200, 0, 0, 0)]
+    [InlineData("Mock", true, null, 200, 2, 3, 0)]
+    [InlineData("Mock", true, true, 200, 2, 3, 0)]
+    [InlineData("Mock", true, false, 200, 0, 0, 0)]
+    [InlineData("Mock", true, null, 1, 1, 2, 1)]
+    public async Task Api_honors_monitoring_switch_and_simulation_permission(
+        string provider, bool allowSimulatedData, bool? enabled, int dailyBudget,
+        int expectedQuotes, int expectedMatches, int expectedDeferred)
     {
         await using var database = await MonitoringDatabase.CreateAsync();
         await database.SeedAsync(database.Alert("AAPL", "Above", 1m), database.Alert("AAPL", "Below", 1000m),
             database.Alert("MSFT", "Above", 1m));
         var clock = new MonitoringClock();
         using var logs = new MonitoringLogs();
+        using var requests = new TwelveDataProviderTests.Handler
+        {
+            Respond = (request, _) =>
+            {
+                Assert.Equal("/quote", request.RequestUri!.AbsolutePath);
+                return Task.FromResult(new HttpResponseMessage
+                {
+                    Content = JsonContent.Create(new
+                    {
+                        symbol = QueryHelpers.ParseQuery(request.RequestUri.Query)["symbol"].ToString(),
+                        currency = "USD",
+                        close = "204.50",
+                        last_quote_at = clock.GetUtcNow().ToUnixTimeSeconds(),
+                        is_market_open = true
+                    })
+                });
+            }
+        };
         await using var application = new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
         {
-            builder.UseEnvironment("Development");
-            builder.ConfigureAppConfiguration((_, configuration) => configuration.AddInMemoryCollection(new Dictionary<string, string?>
+            builder.UseEnvironment("Testing");
+            builder.ConfigureAppConfiguration((_, configuration) =>
             {
-                ["ConnectionStrings:StockLab"] = "Server=localhost;Database=MonitoringSmokeNeverUsed;Integrated Security=true;TrustServerCertificate=true",
-                ["Jwt:SigningKey"] = "MONITORING-TEST-ONLY-SIGNING-KEY-AT-LEAST-32",
-                ["MarketData:Provider"] = "Mock",
-                ["MarketData:AllowSimulatedData"] = allowSimulatedData.ToString(),
-                ["PriceAlertMonitoring:Interval"] = "00:00:17",
-                ["PriceAlertMonitoring:DailyQuoteBudget"] = dailyBudget.ToString(System.Globalization.CultureInfo.InvariantCulture)
-            }));
+                configuration.Sources.Clear();
+                var settings = new Dictionary<string, string?>
+                {
+                    ["ConnectionStrings:StockLab"] = "Server=localhost;Database=MonitoringSmokeNeverUsed;Integrated Security=true;TrustServerCertificate=true",
+                    ["Jwt:Issuer"] = "StockLab.Api.Tests",
+                    ["Jwt:Audience"] = "StockLab.Tests",
+                    ["Jwt:SigningKey"] = "MONITORING-TEST-ONLY-SIGNING-KEY-AT-LEAST-32",
+                    ["MarketData:Provider"] = provider,
+                    ["MarketData:AllowSimulatedData"] = allowSimulatedData.ToString(),
+                    ["TwelveData:Keys:Website"] = "WEBSITE-TEST-KEY",
+                    ["PortfolioPerformanceCapture:Enabled"] = "false",
+                    ["PriceAlertMonitoring:Interval"] = "00:00:17",
+                    ["PriceAlertMonitoring:DailyQuoteBudget"] = dailyBudget.ToString(System.Globalization.CultureInfo.InvariantCulture)
+                };
+                if (enabled.HasValue)
+                    settings["PriceAlertMonitoring:Enabled"] = enabled.Value.ToString();
+                configuration.AddInMemoryCollection(settings);
+            });
             builder.ConfigureTestServices(services =>
             {
                 services.RemoveAll<DbContextOptions<StockLabDbContext>>();
@@ -52,20 +92,26 @@ public sealed class PriceAlertMonitoringCompositionTests(ITestOutputHelper outpu
                 services.AddScoped<StockLabDbContext, MonitoringDatabase.SqliteMonitoringDbContext>();
                 services.RemoveAll<TimeProvider>();
                 services.AddSingleton<TimeProvider>(clock);
+                services.AddHttpClient(TwelveDataProvider.ClientName).ConfigurePrimaryHttpMessageHandler(() => requests);
                 services.AddLogging(logging => logging.AddProvider(logs));
             });
         });
         using var client = application.CreateClient();
         Assert.IsType<CachingMarketDataProvider>(application.Services.GetRequiredService<IMarketDataProvider>());
-        Assert.IsType<MockMarketDataProvider>(application.Services.GetRequiredKeyedService<IMarketDataProvider>("Terminal"));
+        var terminal = application.Services.GetRequiredKeyedService<IMarketDataProvider>("Terminal");
+        Assert.IsType(provider == "Mock" ? typeof(MockMarketDataProvider) : typeof(TwelveDataProvider), terminal);
+        Assert.Equal(expectedQuotes > 0, application.Services.GetRequiredService<IOptions<PriceAlertMonitoringOptions>>().Value.Enabled);
 
-        if (!allowSimulatedData)
+        if (expectedQuotes == 0)
         {
             var worker = Assert.Single(application.Services.GetServices<IHostedService>().OfType<PriceAlertMonitoringWorker>());
             await worker.ExecuteTask!.WaitAsync(TimeSpan.FromSeconds(5));
             clock.Advance(TimeSpan.FromSeconds(17));
             await using var untouched = database.CreateDbContext();
             Assert.Equal(3, await untouched.PriceAlerts.CountAsync(alert => alert.Status == "Active"));
+            Assert.False(clock.TimerCreated.Task.IsCompleted);
+            Assert.Null(application.Services.GetRequiredService<PriceAlertMonitoringBudget>().LastAttemptedSymbol);
+            Assert.Empty(requests.Requests);
             Assert.Empty(logs.Entries);
             return;
         }
@@ -81,6 +127,7 @@ public sealed class PriceAlertMonitoringCompositionTests(ITestOutputHelper outpu
         Assert.Equal(expectedMatches, summary.Fields["MatchCount"]);
         Assert.Equal(0, summary.Fields["FailedQuoteCount"]);
         Assert.Equal(expectedDeferred, summary.Fields["DeferredSymbolCount"]);
+        Assert.Equal(provider == "TwelveData" ? expectedQuotes : 0, requests.Requests.Count);
         Assert.Single(logs.Entries);
         clock.Advance(TimeSpan.FromSeconds(17));
         var nextSummary = await logs.Summaries.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5));

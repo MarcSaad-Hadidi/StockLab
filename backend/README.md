@@ -2286,6 +2286,10 @@ The monitor skips prices that cannot be stored as a positive `decimal(19,4)`.
 `PriceAlertMonitoring:Interval` defaults to `00:01:00` and can also be supplied as
 `PriceAlertMonitoring__Interval`. Startup validation requires a timer-supported
 interval of 1..4294967294 milliseconds. Configuration changes require a restart.
+Set `PriceAlertMonitoring:Enabled=false` or `PriceAlertMonitoring__Enabled=false`
+to stop the worker and its quote lookups. When the setting is omitted, the worker
+is enabled for Twelve Data and for explicitly authorized Mock simulations.
+Setting it to `true` with Mock still requires `MarketData:AllowSimulatedData=true`.
 With an external terminal, active rules can consume provider quota each cycle;
 the existing cache and limiter still apply. The default production configuration
 selects `TwelveData`. Development selects `Mock`. To run the worker with
