@@ -2,8 +2,10 @@ import { handleUnauthorized } from '../auth/handleUnauthorized'
 
 export const preferenceKeys = ['emailNotifications', 'tradeAlerts', 'marketingCommunications', 'darkMode'] as const
 export type PreferenceKey = typeof preferenceKeys[number]
-export type UserPreferences = Record<PreferenceKey, boolean> & { userId: string }
-export type PreferencesPatch = Partial<Record<PreferenceKey, boolean>>
+export const portfolioCurrencies = ['USD', 'CAD'] as const
+export type PortfolioCurrency = typeof portfolioCurrencies[number]
+export type UserPreferences = Record<PreferenceKey, boolean> & { userId: string; portfolioCurrency: PortfolioCurrency }
+export type PreferencesPatch = Partial<Omit<UserPreferences, 'userId'>>
 
 export class PreferencesApiError extends Error {
   readonly status: number
@@ -13,10 +15,12 @@ export class PreferencesApiError extends Error {
   }
 }
 
-function isPreferences(value: unknown, userId: string): value is UserPreferences {
-  if (!value || typeof value !== 'object') return false
+function parsePreferences(value: unknown, userId: string): UserPreferences | null {
+  if (!value || typeof value !== 'object') return null
   const data = value as Record<string, unknown>
-  return data.userId === userId && preferenceKeys.every(key => typeof data[key] === 'boolean')
+  if (data.userId !== userId || !preferenceKeys.every(key => typeof data[key] === 'boolean')
+    || (data.portfolioCurrency !== undefined && data.portfolioCurrency !== 'USD' && data.portfolioCurrency !== 'CAD')) return null
+  return { ...(data as UserPreferences), portfolioCurrency: data.portfolioCurrency ?? 'USD' }
 }
 
 export function createPreferencesApi(baseUrl: string, fetcher: typeof fetch = (...args) => fetch(...args)) {
@@ -30,8 +34,8 @@ export function createPreferencesApi(baseUrl: string, fetcher: typeof fetch = (.
     })
     handleUnauthorized(response, authorization, signal)
     if (!response.ok) throw new PreferencesApiError(response.status)
-    const result: unknown = await response.json()
-    if (!isPreferences(result, userId) || (patch && preferenceKeys.some(key => key in patch && patch[key] !== result[key]))) {
+    const result = parsePreferences(await response.json(), userId)
+    if (!result || (patch && [...preferenceKeys, 'portfolioCurrency' as const].some(key => key in patch && patch[key] !== result[key]))) {
       throw new PreferencesApiError(502)
     }
     return result

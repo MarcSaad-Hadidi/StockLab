@@ -1,3 +1,4 @@
+using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Migrations;
@@ -34,9 +35,13 @@ public sealed class UserPreferencesSqlServerTests
             Assert.False(existing.TradeAlerts);
             Assert.False(existing.MarketingCommunications);
             Assert.False(existing.DarkMode);
+            Assert.Equal("USD", existing.PortfolioCurrency);
+            var invalidCurrency = await Assert.ThrowsAsync<SqlException>(() =>
+                db.Database.ExecuteSqlInterpolatedAsync($"UPDATE Users SET PortfolioCurrency = 'cad' WHERE Id = {id}"));
+            Assert.Equal(547, invalidCurrency.Number);
 
             var first = new UserProfileService(db, TimeProvider.System);
-            await first.UpdatePreferencesAsync(id, new(true, null, null, true), default);
+            await first.UpdatePreferencesAsync(id, new(true, null, null, true, "CAD"), default);
             await Assert.ThrowsAsync<UserProfileUpdateConflictException>(() =>
                 new UserProfileService(stale, TimeProvider.System)
                     .UpdatePreferencesAsync(id, new UserPreferencesPatch(null, true, null, null), default));
@@ -49,6 +54,7 @@ public sealed class UserPreferencesSqlServerTests
             Assert.True(stored.EmailNotifications);
             Assert.True(stored.DarkMode);
             Assert.False(stored.MarketingCommunications);
+            Assert.Equal("CAD", stored.PortfolioCurrency);
             Assert.Equal("fr", stored.PreferredLanguage);
             Assert.Equal("legacy@example.test", stored.Email);
 

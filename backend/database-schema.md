@@ -68,6 +68,7 @@ and Transactions; AI accounting is defined separately below.
 | PasswordHash | Nullable `nvarchar(1024)`; encoded password-hasher output when set; null for Google-only accounts |
 | GoogleSubject | Nullable `nvarchar(255)`, binary collation; unique filtered index where nonnull; stable Google `sub`, also an optimistic concurrency token |
 | PreferredLanguage | `nvarchar(2)`, default `en`, CHECK in (`en`, `fr`); SQL Server binary collation keeps the stored codes lowercase |
+| PortfolioCurrency | `char(3)`, default `USD`, CHECK in (`USD`, `CAD`) with SQL Server binary collation; personal portfolio display preference |
 | SessionVersion | `bigint`, default `0`, CHECK >= 0; monotonic JWT revocation counter, also an optimistic concurrency token |
 | PasswordResetTokenHash | Nullable `varbinary(32)`; SHA-256 digest of a random 32-byte recovery token; plaintext is never stored |
 | PasswordResetExpiresAtUtc | Nullable `datetime2(7)`; token expiry, 30 minutes by default and at most 60 |
@@ -79,6 +80,10 @@ and Transactions; AI accounting is defined separately below.
 Registration normalizes email consistently before lookup and insert. The unique
 index prevents concurrent duplicate registrations. Hash format, validation and
 authentication are implemented by #16/#17, not by this document.
+
+`AddPortfolioCurrencyPreference` defaults existing users to USD. This user setting
+controls display conversion. The personal trading ledger, settlement currency and
+valuation snapshots remain in USD.
 
 Password recovery (#298) persists a new token digest before SMTP delivery. Each
 new issuance replaces the previous digest. Reset verifies expiry and the digest

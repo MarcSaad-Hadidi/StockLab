@@ -907,7 +907,7 @@
     "languageSaved": "Your preferred language has been saved.",
     "languageFinishEditing": "Save or cancel your profile edits before changing language.",
     "accountCurrency": "Portfolio Currency",
-    "accountCurrencyDescription": "Currency used by your paper-trading account.",
+    "accountCurrencyDescription": "Currency used to display your portfolio. Paper orders settle in USD.",
     "signIn": "Sign in",
     "sessionWarning": "Your browser could not update the session with your current account details. Please sign in again.",
     "unavailableNote": "Fields without a value are not yet available for this account.",
@@ -1214,6 +1214,14 @@
     "featuredGainers": "Featured gainers",
     "featuredLosers": "Featured losers",
     "featuredScope": "From the five popular stocks"
+  },
+  "portfolioCurrency": {
+    "reference": "Bank of Canada reference rate · 1 USD = {{rate}} CAD · {{date}}",
+    "loading": "Loading the CAD exchange rate. Amounts are shown in USD for now.",
+    "unavailable": "The CAD exchange rate is unavailable. Amounts are shown in USD.",
+    "preferenceUnavailable": "The display currency preference could not be loaded. Amounts are shown in USD.",
+    "historyReference": "Historical values are converted at the displayed reference rate.",
+    "tradeEquivalent": "Estimated CAD equivalent"
   },
   "personalHistory": {
     "loading": "Loading recorded portfolio history…",

@@ -59,6 +59,15 @@ export function subtractAmounts(left: string, right: string): string {
   return decimal(units(left) - units(right))
 }
 
+/** Retranslate a reporting amount using the original decimal rate, rounded only at the output scale. */
+export function exchangeAmount(amount: string, rate: string): string {
+  const product = normalizedUnits(amount, 28) * units(rate)
+  const divisor = 10n ** 28n
+  const magnitude = product < 0n ? -product : product
+  const rounded = (magnitude + divisor / 2n) / divisor
+  return decimal(product < 0n ? -rounded : rounded)
+}
+
 export function amountSign(value: string): number {
   const result = units(value)
   return result < 0n ? -1 : result > 0n ? 1 : 0

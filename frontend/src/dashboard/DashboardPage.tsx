@@ -1,5 +1,7 @@
 import { StockLogo, LogoAttribution } from '../market/StockLogo'
 import { PersonalPerformanceChart } from '../components/charts/PersonalPerformanceChart'
+import { PortfolioCurrencyNotice } from '../portfolio/PortfolioCurrencyNotice'
+import { usePortfolioDisplay } from '../portfolio/usePortfolioDisplay'
 import { Sidebar } from '../components/layout/Sidebar'
 import { TopBar } from '../components/layout/TopBar'
 import { getTrendClass, getTrendIcon, getTrendTone } from '../components/trend/trend'
@@ -86,6 +88,7 @@ function PanelHeading({ title, subtitle, action, id, destination }: { title: str
 }
 
 function MetricCard({ metric, currency }: { metric: Metric; currency: string }) {
+  const display = usePortfolioDisplay(currency)
   const { i18n, t } = useTranslation()
   const trendTone = getTrendTone(metric.change)
   const trendIcon = getTrendIcon(trendTone)
@@ -93,7 +96,7 @@ function MetricCard({ metric, currency }: { metric: Metric; currency: string }) 
     <article className="metric-card">
       <div className={`metric-icon metric-icon-${metric.tone}`}><Icon name={metric.icon} size={20} /></div>
       <p>{t(metric.label)}</p>
-      <strong>{metric.label === 'dashboard.metrics.return' ? formatPercent(typeof metric.value === "number" ? metric.value : null, i18n.language) : formatCurrency(metric.value, i18n.language, 2, currency)}</strong>
+      <strong>{metric.label === 'dashboard.metrics.return' ? formatPercent(typeof metric.value === "number" ? metric.value : null, i18n.language) : formatCurrency(display.amount(metric.value), i18n.language, 2, display.currency)}</strong>
       <span className={`metric-change ${getTrendClass(trendTone)}`}>{trendIcon && <Icon name={trendIcon} size={13} />} {formatSignedPercent(metric.change)} <em>{t(metric.detail)}</em></span>
     </article>
   )
@@ -106,12 +109,13 @@ function AllocationBar({ allocation }: { allocation: number | null }) {
 }
 
 function PositionRow({ position, currency }: { position: Position; currency: string }) {
+  const display = usePortfolioDisplay(currency)
   const { i18n, t } = useTranslation()
   return (
     <tr>
       <td><div className="asset-cell"><StockMark size="small" symbol={position.symbol} /><span><strong>{position.symbol}</strong><small>{position.company}</small></span></div></td>
       <td>{t('dashboard.shares', { replace: { count: formatQuantity(position.shares, i18n.language) } })}</td>
-      <td><strong>{formatCurrency(position.value, i18n.language, 2, currency)}</strong><small className="muted-line">{formatUnitPrice(position.price, i18n.language, currency)}</small>{position.provenance && <MarketDataProvenance {...position.provenance} compact />}</td>
+      <td><strong>{formatCurrency(display.amount(position.value), i18n.language, 2, display.currency)}</strong><small className="muted-line">{formatUnitPrice(position.price, i18n.language, currency)}</small>{position.provenance && <MarketDataProvenance {...position.provenance} compact />}</td>
       <td><div className="allocation-cell"><AllocationBar allocation={position.allocation} /><small>{formatPercent(position.allocation, undefined, 1)}</small></div></td>
       <td><span className={`change-pill ${position.tone}`}>{formatSignedPercent(position.change)}</span></td>
     </tr>
@@ -132,6 +136,7 @@ function WatchlistRow({ item }: { item: WatchlistItem }) {
 }
 
 function TransactionRow({ transaction, currency }: { transaction: Transaction; currency: string }) {
+  const display = usePortfolioDisplay(currency)
   const { i18n, t } = useTranslation()
   const localizedTime = transaction.executedAtUtc
     ? formatDate(transaction.executedAtUtc, i18n.language)
@@ -143,7 +148,7 @@ function TransactionRow({ transaction, currency }: { transaction: Transaction; c
       <StockMark size="small" symbol={transaction.symbol} />
       <div className="transaction-name"><strong>{transaction.symbol}</strong><small>{transaction.company ?? t('transactions.companyNameUnavailable')}</small></div>
       <div className={`transaction-type ${transaction.type.toLowerCase()}`}><span className="transaction-dot" />{t(`common.${transaction.type.toLowerCase()}`)}</div>
-      <div className="transaction-amount"><strong>{formatTradeAmount(transaction.amount, i18n.language, 2, currency)}</strong><small>{t('dashboard.shares', { replace: { count: formatQuantity(transaction.shares, i18n.language) } })}</small></div>
+      <div className="transaction-amount"><strong>{formatTradeAmount(display.amount(transaction.amount), i18n.language, 2, display.currency)}</strong><small>{t('dashboard.shares', { replace: { count: formatQuantity(transaction.shares, i18n.language) } })}</small></div>
       <small className="transaction-time">{transaction.executedAtUtc ? localizedTime : transaction.timeKey ? t(transaction.timeKey, { time: localizedTime }) : localizedTime}</small>
     </li>
   )
@@ -291,6 +296,7 @@ export function DashboardPage() {
           <section className="welcome-row"><div><p className="eyebrow">{new Intl.DateTimeFormat(i18n.language, { dateStyle: 'full' }).format(new Date())}</p><h1>{greeting} <span>👋</span></h1><p className="welcome-copy">{t('dashboard.welcome')}</p></div><button className="primary-button" disabled title={t('businessData.unavailable')} type="button"><span>+</span> {t('common.addInvestment')}</button></section>
 
           <MarketDataSources items={portfolio?.positions.map(position => position.provenance) ?? []} />
+          <PortfolioCurrencyNotice />
           <section aria-label={t('dashboard.portfolioSummary')} className="metrics-grid">{metrics.map((metric) => <MetricCard key={metric.label} metric={metric} currency={portfolio?.currency ?? 'USD'} />)}</section>
 
           <div className="dashboard-grid dashboard-grid-top">

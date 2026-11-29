@@ -18,6 +18,7 @@ public sealed class UserConfiguration : IEntityTypeConfiguration<User>
             table.HasCheckConstraint("CK_Users_GoogleSubject_NotBlank", "[GoogleSubject] IS NULL OR LTRIM(RTRIM([GoogleSubject])) <> ''");
             table.HasCheckConstraint("CK_Users_UpdatedAtUtc", "[UpdatedAtUtc] >= [CreatedAtUtc]");
             table.HasCheckConstraint("CK_Users_PreferredLanguage", "[PreferredLanguage] IN ('en', 'fr')");
+            table.HasCheckConstraint("CK_Users_PortfolioCurrency", "[PortfolioCurrency] IN ('USD', 'CAD')");
             table.HasCheckConstraint("CK_Users_SessionVersion", "[SessionVersion] >= 0");
         });
         builder.HasKey(user => user.Id);
@@ -31,6 +32,7 @@ public sealed class UserConfiguration : IEntityTypeConfiguration<User>
         builder.Property(user => user.TradeAlerts).HasDefaultValue(false);
         builder.Property(user => user.MarketingCommunications).HasDefaultValue(false);
         builder.Property(user => user.DarkMode).HasDefaultValue(false);
+        builder.Property(user => user.PortfolioCurrency).HasColumnType("char(3)").HasDefaultValue("USD").IsRequired();
         builder.Property(user => user.SessionVersion).HasDefaultValue(0L).IsConcurrencyToken();
         builder.Property(user => user.PasswordResetTokenHash).HasColumnType("varbinary(32)").HasMaxLength(32);
         builder.Property(user => user.PasswordResetExpiresAtUtc).HasColumnType("datetime2(7)");

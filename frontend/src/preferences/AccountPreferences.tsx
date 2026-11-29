@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
-import { preferencesApi, PreferencesApiError, type PreferenceKey } from '../api/preferencesApi'
+import { preferencesApi, PreferencesApiError, type PreferencesPatch } from '../api/preferencesApi'
 import { getAuthSession } from '../auth/authStorage'
 import { useAuthSession } from '../auth/useAuthUser'
 import { PreferencesContext, preferencesChangedKey, type PreferencesState } from './preferencesContext'
+import { usePortfolioExchangeRate } from '../portfolio/usePortfolioExchangeRate'
 
 /** Shared by authenticated documents and the public market when signed in. */
 export function AccountPreferences({ children }: { children: ReactNode }) {
@@ -15,6 +16,7 @@ function PreferencesScope({ userId, token, children }: { userId: string; token: 
   const authorization = `Bearer ${token}`
   const [values, setValues] = useState<PreferencesState['values']>(null)
   const [status, setStatus] = useState<PreferencesState['status']>('loading')
+  const exchange = usePortfolioExchangeRate(values?.portfolioCurrency === 'CAD', authorization)
   const pendingRead = useRef<AbortController | null>(null)
   const pendingWrite = useRef<AbortController | null>(null)
   const refreshAfterWrite = useRef(false)
@@ -73,15 +75,15 @@ function PreferencesScope({ userId, token, children }: { userId: string; token: 
     return () => { delete root.dataset.stocklabTheme }
   }, [values?.darkMode])
 
-  async function save(key: PreferenceKey, enabled: boolean) {
-    if (!values || values[key] === enabled || pendingWrite.current || !ownsSession()) return
+  async function save(patch: PreferencesPatch) {
+    if (!values || pendingWrite.current || !ownsSession()) return
     pendingRead.current?.abort()
     const request = new AbortController()
     pendingWrite.current = request
-    setValues({ ...values, [key]: enabled })
+    if (!patch.portfolioCurrency) setValues({ ...values, ...patch })
     setStatus('saving')
     try {
-      const updated = await preferencesApi.update(authorization, userId, { [key]: enabled }, request.signal)
+      const updated = await preferencesApi.update(authorization, userId, patch, request.signal)
       if (request.signal.aborted || !ownsSession()) return
       setValues(updated)
       setStatus('saved')
@@ -103,7 +105,12 @@ function PreferencesScope({ userId, token, children }: { userId: string; token: 
     }
   }
 
-  return <PreferencesContext.Provider value={{ values, status, save, retry: () => { setStatus('loading'); void refresh() } }}>
+  return <PreferencesContext.Provider value={{
+    values, status, exchange,
+    save: (key, enabled) => { if (values?.[key] !== enabled) void save({ [key]: enabled }) },
+    saveCurrency: currency => { if (values?.portfolioCurrency !== currency) void save({ portfolioCurrency: currency }) },
+    retry: () => { setStatus('loading'); void refresh() },
+  }}>
     {children}
   </PreferencesContext.Provider>
 }

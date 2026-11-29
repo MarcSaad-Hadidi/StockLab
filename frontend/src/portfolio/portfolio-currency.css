@@ -1,0 +1,11 @@
+.portfolio-currency-note {
+  margin: 0 0 12px;
+  color: var(--sl-dark-muted, #53637b);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.portfolio-currency-note button {
+  margin-inline-start: 8px;
+  color: var(--sl-dark-accent, #354bc9);
+  font: inherit;
+}

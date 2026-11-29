@@ -47,6 +47,7 @@ public sealed class UserProfileService(
         if (patch.TradeAlerts is { } tradeAlerts) user.TradeAlerts = tradeAlerts;
         if (patch.MarketingCommunications is { } marketing) user.MarketingCommunications = marketing;
         if (patch.DarkMode is { } darkMode) user.DarkMode = darkMode;
+        if (patch.PortfolioCurrency is { } currency) user.PortfolioCurrency = currency;
 
         var now = timeProvider.GetUtcNow().UtcDateTime;
         if (now > user.UpdatedAtUtc) user.UpdatedAtUtc = now;

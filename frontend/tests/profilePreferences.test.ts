@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { createPreferencesApi, PreferencesApiError } from '../src/api/preferencesApi.ts'
 
-const preferences = { userId: 'user-a', emailNotifications: false, tradeAlerts: false, marketingCommunications: false, darkMode: false }
+const preferences = { userId: 'user-a', emailNotifications: false, tradeAlerts: false, marketingCommunications: false, darkMode: false, portfolioCurrency: 'USD' }
 const auth = 'Bearer signed-test'
 
 test('loads uncached account preferences with the explicit session token', async () => {
@@ -27,4 +27,21 @@ test('sends a partial update, preserves false values, and requires a matching re
   assert.deepEqual(await api.update(auth, 'user-a', { tradeAlerts: false }), preferences)
   const bad = createPreferencesApi('', async () => Response.json({ ...preferences, darkMode: 'false' }))
   await assert.rejects(bad.get(auth, 'user-a'), PreferencesApiError)
+})
+
+test('saves and reloads only the selected supported display currency', async () => {
+  let stored = preferences
+  const api = createPreferencesApi('', async (_url, options) => {
+    if (options?.method === 'PATCH') {
+      assert.deepEqual(JSON.parse(String(options.body)), { portfolioCurrency: 'CAD' })
+      stored = { ...stored, portfolioCurrency: 'CAD' }
+    }
+    return Response.json(stored)
+  })
+  assert.equal((await api.update(auth, 'user-a', { portfolioCurrency: 'CAD' })).portfolioCurrency, 'CAD')
+  assert.deepEqual(await api.get('Bearer new-session', 'user-a'), { ...preferences, portfolioCurrency: 'CAD' })
+  const unchanged = createPreferencesApi('', async () => Response.json(preferences))
+  await assert.rejects(unchanged.update(auth, 'user-a', { portfolioCurrency: 'CAD' }), PreferencesApiError)
+  const unsupported = createPreferencesApi('', async () => Response.json({ ...preferences, portfolioCurrency: 'EUR' }))
+  await assert.rejects(unsupported.get(auth, 'user-a'), PreferencesApiError)
 })

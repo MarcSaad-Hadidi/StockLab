@@ -24,6 +24,8 @@ import { useOrderConfirmationFocus } from "./useOrderConfirmationFocus";
 import type { PortfolioApiError } from "../api/portfolioApi";
 import { StockDataPanel } from "./StockDataPanel";
 import { MarketDataProvenance } from '../components/market-data/MarketDataProvenance';
+import { PortfolioCurrencyNotice } from '../portfolio/PortfolioCurrencyNotice';
+import { usePortfolioDisplay } from '../portfolio/usePortfolioDisplay';
 import { useMarketRequest } from "./useMarketRequest";
 import {
   calculateTradeTotal,
@@ -136,6 +138,8 @@ function TradeTicket({
   onSubmit: (event: FormEvent<HTMLFormElement>) => void;
 }) {
   const { t, i18n } = useTranslation();
+  const cashDisplay = usePortfolioDisplay(cashCurrency ?? undefined);
+  const tradeDisplay = usePortfolioDisplay(details.currency ?? undefined);
   const formatCurrency = (value: number | string) =>
     money(value, details.currency, localeForLanguage(i18n.language), typeof value === "string" ? 12 : 4);
   const estimatedPrice = getTradeExecutionPrice(
@@ -262,6 +266,9 @@ function TradeTicket({
           </strong>
         </div>
       </div>
+      {details.currency === "USD" && tradeDisplay.currency === "CAD" && isPositiveAmount(estimatedPrice) &&
+        <div className="stock-cash-row"><span>{t("portfolioCurrency.tradeEquivalent")}</span>
+          <strong>{money(tradeDisplay.amount(estimatedTotal), tradeDisplay.currency, localeForLanguage(i18n.language), 12)}</strong></div>}
       <button
         className={`stock-trade-submit ${isBuy ? "stock-trade-submit-buy" : "stock-trade-submit-sell"}`}
         type="submit"
@@ -276,8 +283,9 @@ function TradeTicket({
       <div className="stock-cash-row" aria-busy={cashLoading}>
         <span>{t("stockDetails.availableCashPaper")}</span>
         <strong role={cashLoading ? "status" : undefined}>{cashLoading ? t("marketApi.loading")
-          : availableCash == null ? "—" : money(availableCash, cashCurrency, localeForLanguage(i18n.language), 12)}</strong>
+          : availableCash == null ? "—" : money(cashDisplay.amount(availableCash), cashDisplay.currency, localeForLanguage(i18n.language), 12)}</strong>
       </div>
+      {isAuthenticated && <PortfolioCurrencyNotice />}
       {cashError && <div className="stock-cash-feedback">
         <p className="stock-form-error" role="alert">{t(cashError.code === "unauthorized"
           ? "stockDetails.tradeErrors.unauthorized" : `portfolio.errors.${cashError.code}`)}</p>
@@ -488,6 +496,7 @@ export function StockDetailsPage({
   const companyName = quote.data?.name ?? metadata?.companyName ?? fundamentals.data?.name ?? symbol;
   const exchange = quote.data?.exchange ?? metadata?.exchange ?? fundamentals.data?.exchange;
   const currency = quote.data?.currency ?? metadata?.currency ?? history.data?.currency ?? fundamentals.data?.currency ?? null;
+  const tradeDisplay = usePortfolioDisplay(currency ?? undefined);
   const formatPrice = (value: number | string | null | undefined) =>
     money(typeof value === "string" ? normalizeOperand(value, 4) : value, currency, locale, 4);
   const details: StockDetails | null = canTrade && quote.data
@@ -1048,7 +1057,12 @@ export function StockDetailsPage({
               <div><span>{t("common.quantity")}</span><strong>{pendingTrade.quantity}</strong></div>
               <div><span>{t("stockDetails.estimatedPrice")}</span><strong>{money(pendingTrade.estimatedPrice, currency, locale, 4)}</strong></div>
               <div><span>{t("stockDetails.estimatedTotal")}</span><strong>{money(pendingTrade.estimatedTotal, currency, locale, 12)}</strong></div>
+              {currency === "USD" && tradeDisplay.currency === "CAD" && <div>
+                <span>{t("portfolioCurrency.tradeEquivalent")}</span>
+                <strong>{money(tradeDisplay.amount(pendingTrade.estimatedTotal), tradeDisplay.currency, locale, 12)}</strong>
+              </div>}
             </div>
+            <PortfolioCurrencyNotice />
             {pendingTrade.outcomeUncertain && <p className="stock-form-error" role="alert">{t("stockDetails.submittedOutcomeUncertain")}</p>}
             {hasUncertainOrder && <p className="stock-form-error" role="alert">{t("stockDetails.submittedOrderUncertain")}</p>}
             {tradeError && <p className="stock-form-error" role="alert">{t(`stockDetails.tradeErrors.${tradeError}`)}</p>}

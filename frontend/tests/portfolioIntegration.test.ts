@@ -7,6 +7,7 @@ import { JSDOM } from 'jsdom'
 import React, { act } from 'react'
 import { portfolioApi, type TransactionHistoryQuery, type TransactionHistoryResponse, type PortfolioPerformanceRange } from '../src/api/portfolioApi.ts'
 import { marketDataApi } from '../src/api/marketDataClient.ts'
+import { preferencesApi } from '../src/api/preferencesApi.ts'
 import { usePortfolioData, type PortfolioDataState } from '../src/portfolio/usePortfolioData.ts'
 import { saveAuthSession } from '../src/auth/authStorage.ts'
 
@@ -177,6 +178,40 @@ async function mount(component: React.ReactElement) {
   return { container, async close() { await act(async () => root.unmount()); container.remove() } }
 }
 async function settle() { await act(async () => { await new Promise(resolve => setTimeout(resolve, 200)) }) }
+
+test('personal history keeps its original amount when FX is unavailable and converts after retry', async t => {
+  const { AccountPreferences } = await import('../src/preferences/AccountPreferences.tsx')
+  const { PortfolioCurrencyNotice } = await import('../src/portfolio/PortfolioCurrencyNotice.tsx')
+  const { PersonalPerformanceChart } = await import('../src/components/charts/PersonalPerformanceChart.tsx')
+  const date = '2026-11-21T12:00:00Z'
+  const point = { recordedAtUtc: date, totalValue: '1000.000000000001', source: 'Cash' as const, quoteAsOfUtc: null }
+  t.mock.method(portfolioApi, 'getPerformanceHistory', async range => ({
+    range, currency: 'USD', fromUtc: null, toUtc: date, sampleCount: 1, resolution: 'observation', points: [point],
+    firstRecordedAtUtc: date, lastRecordedAtUtc: date,
+  }))
+  t.mock.method(preferencesApi, 'get', async (_authorization, userId) => ({
+    userId, emailNotifications: false, tradeAlerts: false, marketingCommunications: false, darkMode: false, portfolioCurrency: 'CAD',
+  }))
+  let requests = 0
+  t.mock.method(portfolioApi, 'getExchangeRate', async (_signal, authorization) => {
+    assert.equal(authorization, 'Bearer portfolio-test-token')
+    if (++requests === 1) throw new Error('Reference temporarily unavailable')
+    return { baseCurrency: 'USD', currency: 'CAD', rate: '1.4247', observedOn: '2026-11-27', source: 'BankOfCanada' }
+  })
+
+  const view = await mount(React.createElement(AccountPreferences, { children: React.createElement(React.Fragment, null,
+    React.createElement(PortfolioCurrencyNotice), React.createElement(PersonalPerformanceChart, { range: 'ALL', ariaLabel: 'History' })) }))
+  try {
+    assert.match(view.container.textContent!, /exchange rate is unavailable/)
+    assert.match(view.container.textContent!, /Last recorded value: \$1,000\.000000000001/)
+    const retry = view.container.querySelector<HTMLButtonElement>('.portfolio-currency-note button')!
+    await act(async () => retry.click())
+    assert.match(view.container.textContent!, /1 USD = 1\.4247 CAD/)
+    assert.match(view.container.textContent!, /Last recorded value: CA\$1,424\.700000000001/)
+    assert.match(view.container.textContent!, /Historical values are converted at the displayed reference rate/)
+    assert.equal(point.totalValue, '1000.000000000001')
+  } finally { await view.close() }
+})
 
 test('more than twenty positions retain available quotes without inventing aggregate valuation', async (t) => {
   const positions = Array.from({ length: 25 }, (_, i) => ({ symbol: `S${i}`, quantity: '2', averageCost: '100' }))

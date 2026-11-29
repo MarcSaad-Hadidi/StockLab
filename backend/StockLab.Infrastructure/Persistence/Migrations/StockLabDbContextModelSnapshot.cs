@@ -733,6 +733,13 @@ namespace StockLab.Infrastructure.Persistence.Migrations
                         .HasMaxLength(32)
                         .HasColumnType("varbinary(32)");
 
+                    b.Property<string>("PortfolioCurrency")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("char(3)")
+                        .HasDefaultValue("USD")
+                        .UseCollation("Latin1_General_100_BIN2");
+
                     b.Property<string>("PreferredLanguage")
                         .IsRequired()
                         .ValueGeneratedOnAdd()
@@ -783,6 +790,8 @@ namespace StockLab.Infrastructure.Persistence.Migrations
                             t.HasCheckConstraint("CK_Users_NormalizedEmail_NotBlank", "LTRIM(RTRIM([NormalizedEmail])) <> ''");
 
                             t.HasCheckConstraint("CK_Users_PasswordHash_NotBlank", "[PasswordHash] IS NULL OR LTRIM(RTRIM([PasswordHash])) <> ''");
+
+                            t.HasCheckConstraint("CK_Users_PortfolioCurrency", "[PortfolioCurrency] IN ('USD', 'CAD')");
 
                             t.HasCheckConstraint("CK_Users_PreferredLanguage", "[PreferredLanguage] IN ('en', 'fr')");
 
