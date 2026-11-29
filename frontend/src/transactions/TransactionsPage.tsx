@@ -1,5 +1,6 @@
 import { Sidebar } from '../components/layout/Sidebar'
 import { TopBar } from '../components/layout/TopBar'
+import { MarketDataProvenance } from '../components/market-data/MarketDataProvenance'
 import { PortfolioApiError, portfolioApi, type PortfolioApiTransaction, type TransactionHistoryResponse } from '../api/portfolioApi'
 import { formatCurrency, formatNumber, formatSignedCurrency, formatTradeAmount } from '../i18n/formatters'
 import { PortfolioCurrencyNotice } from '../portfolio/PortfolioCurrencyNotice'
@@ -118,6 +119,8 @@ function toTransaction(transaction: PortfolioApiTransaction): Transaction {
     executionPrice: transaction.executionPrice,
     totalAmount: transaction.totalAmount,
     date: transaction.executedAtUtc,
+    quoteSource: transaction.quoteSource,
+    quoteObservedAtUtc: transaction.quoteObservedAtUtc,
   }
 }
 
@@ -125,7 +128,19 @@ function TransactionRow({ transaction, currency }: { transaction: Transaction; c
   const display = usePortfolioDisplay(currency)
   const { i18n, t } = useTranslation()
   const dateParts = formatDateParts(transaction.date, i18n.language)
-  return <tr><td><time className="date-cell" dateTime={transaction.date}><span>{dateParts.day}</span><small>{dateParts.time}</small></time></td><td><strong className="symbol-cell">{transaction.symbol}</strong></td><td className="company-cell">{transaction.company ?? t('transactions.companyNameUnavailable')}</td><td><span className={`action-pill action-${transaction.action.toLowerCase()}`}>{t(`common.${transaction.action === 'BUY' ? 'buy' : 'sell'}`)}</span></td><td className="number-cell">{formatNumber(transaction.quantity, i18n.language, 8)}</td><td className="money-cell">{formatCurrency(transaction.executionPrice, i18n.language, 4, currency)}</td><td className="money-cell"><strong>{formatTradeAmount(display.amount(transaction.totalAmount), i18n.language, 4, display.currency)}</strong></td></tr>
+  const { quoteSource, quoteObservedAtUtc } = transaction
+  return <tr>
+    <td><time className="date-cell" dateTime={transaction.date}><span>{dateParts.day}</span><small>{dateParts.time}</small></time></td>
+    <td><strong className="symbol-cell">{transaction.symbol}</strong></td>
+    <td className="company-cell">{transaction.company ?? t('transactions.companyNameUnavailable')}</td>
+    <td><span className={`action-pill action-${transaction.action.toLowerCase()}`}>{t(`common.${transaction.action === 'BUY' ? 'buy' : 'sell'}`)}</span></td>
+    <td className="number-cell">{formatNumber(transaction.quantity, i18n.language, 8)}</td>
+    <td className="money-cell">
+      {formatCurrency(transaction.executionPrice, i18n.language, 4, currency)}
+      {(quoteSource || quoteObservedAtUtc) && <MarketDataProvenance compact source={quoteSource} asOfUtc={quoteObservedAtUtc} />}
+    </td>
+    <td className="money-cell"><strong>{formatTradeAmount(display.amount(transaction.totalAmount), i18n.language, 4, display.currency)}</strong></td>
+  </tr>
 }
 
 const defaultFilters: TransactionFilters = {

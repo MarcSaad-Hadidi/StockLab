@@ -8,7 +8,10 @@ public enum PaperTradingFailure
     InsufficientHoldings,
     DuplicateOrder,
     ConcurrencyConflict,
-    LimitPriceNotReached
+    LimitPriceNotReached,
+    StaleQuote,
+    MarketClosed,
+    SimulationDisabled
 }
 
 /// <summary>Controlled failure raised when a paper-trading order cannot execute.</summary>

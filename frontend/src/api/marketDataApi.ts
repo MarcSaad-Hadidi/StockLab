@@ -7,6 +7,12 @@ export type QuoteProvenance = {
   receivedAtUtc?: string | null;
 };
 
+const persistedQuoteSources = ['Mock', 'TwelveData'] as const;
+export type PersistedQuoteProvenance = {
+  quoteSource?: typeof persistedQuoteSources[number] | null;
+  quoteObservedAtUtc?: string | null;
+};
+
 export type CompanyLogo = {
   symbol: string;
   pngUrl: string | null;
@@ -140,6 +146,12 @@ const timestamp = (v: unknown): v is string => typeof v === 'string'
   && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,7})?(?:Z|[+-]\d{2}:\d{2})$/i.test(v)
   && Number.isFinite(Date.parse(v));
 const source = (v: unknown, allowed: readonly MarketDataSource[]) => v === undefined || v === null || allowed.includes(v as MarketDataSource);
+
+export function hasValidPersistedQuoteProvenance(value: Record<string, unknown>): value is Record<string, unknown> & PersistedQuoteProvenance {
+  return source(value.quoteSource, persistedQuoteSources)
+    && (value.quoteObservedAtUtc == null || timestamp(value.quoteObservedAtUtc));
+}
+
 const received = <T,>(value: T): T => ({ ...value, receivedAtUtc: new Date(Date.now()).toISOString() });
 function quote(v: unknown): v is StockQuote {
   return (

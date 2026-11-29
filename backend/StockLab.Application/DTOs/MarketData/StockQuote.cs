@@ -24,7 +24,16 @@ public sealed record StockQuote(
     decimal? PreviousClose = null,
     long? AverageVolume = null,
     bool? IsMarketOpen = null,
-    StockFiftyTwoWeek? FiftyTwoWeek = null);
+    StockFiftyTwoWeek? FiftyTwoWeek = null)
+{
+    public QuoteSource? Source { get; init; }
+}
+
+public enum QuoteSource
+{
+    Mock,
+    TwelveData
+}
 
 /// <summary>Provider-reported 52-week bounds; never inferred from a partial history.</summary>
 public sealed record StockFiftyTwoWeek(decimal? Low, decimal? High, string? Range);

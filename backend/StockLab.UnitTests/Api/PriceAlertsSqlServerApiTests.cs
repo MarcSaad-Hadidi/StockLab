@@ -6,6 +6,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using StockLab.Application.DTOs.MarketData;
 using StockLab.Application.Interfaces;
+using StockLab.Application.Trading;
 using StockLab.Infrastructure.Alerts;
 using StockLab.Infrastructure.Persistence;
 using static StockLab.UnitTests.Api.PriceAlertsApiTests;
@@ -51,28 +52,30 @@ public sealed class PriceAlertsSqlServerApiTests
         f.Clock.Now = f.Clock.Now.AddMinutes(1);
         var bothReady = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var quoteRequests = 0;
-        async Task<StockQuote?> ReadQuote(string symbol, decimal price, CancellationToken cancellationToken)
+        async Task<StockQuote?> ReadQuote(string symbol, decimal price, DateTimeOffset observedAtUtc, CancellationToken cancellationToken)
         {
             if (Interlocked.Increment(ref quoteRequests) == 2) bothReady.SetResult();
             await bothReady.Task.WaitAsync(TimeSpan.FromSeconds(15), cancellationToken);
-            return new StockQuote(symbol, "USD", price, null, null, null, f.Clock.Now.AddDays(-1));
+            return Quote(symbol, price, observedAtUtc);
         }
 
         await using var firstDb = f.CreateDbContext();
         await using var secondDb = f.CreateDbContext();
-        var first = CreateMonitor(f, firstDb, (symbol, ct) => ReadQuote(symbol, 251.1234m, ct));
-        var second = CreateMonitor(f, secondDb, (symbol, ct) => ReadQuote(symbol, 252.5678m, ct));
+        var first = CreateMonitor(f, firstDb, (symbol, ct) => ReadQuote(symbol, 251.1234m, f.Clock.Now.AddSeconds(-10), ct));
+        var second = CreateMonitor(f, secondDb, (symbol, ct) => ReadQuote(symbol, 252.5678m, f.Clock.Now.AddSeconds(-20), ct));
         var cycles = await Task.WhenAll(first.RunOnceAsync(), second.RunOnceAsync());
 
         var winner = Assert.Single(cycles.SelectMany(cycle => cycle.Matches));
         Assert.Equal(id, winner.AlertId);
-        Assert.Equal(f.Clock.Now.AddDays(-1), winner.ObservedAtUtc);
+        Assert.Equal(f.Clock.Now.AddSeconds(winner.ObservedPrice == 251.1234m ? -10 : -20), winner.ObservedAtUtc);
         await f.RestartAsync();
         var stored = Assert.Single(await GetAlertsAsync(f, f.TokenA));
         Assert.Equal("Triggered", stored.GetProperty("status").GetString());
         Assert.Equal(winner.ObservedPrice, stored.GetProperty("triggeredPrice").GetDecimal());
         Assert.Equal(f.Clock.Now.UtcDateTime, stored.GetProperty("triggeredAtUtc").GetDateTime());
         Assert.Equal(stored.GetProperty("triggeredAtUtc").GetString(), stored.GetProperty("updatedAtUtc").GetString());
+        Assert.Equal("TwelveData", stored.GetProperty("quoteSource").GetString());
+        Assert.Equal(winner.ObservedAtUtc, stored.GetProperty("quoteObservedAtUtc").GetDateTimeOffset());
         Assert.Empty(await GetAlertsAsync(f, f.TokenB));
         Assert.Empty((await first.RunOnceAsync()).Matches);
         Assert.Equal(2, quoteRequests);
@@ -91,7 +94,7 @@ public sealed class PriceAlertsSqlServerApiTests
             using var edit = await SendAsync(f.Client, "PUT", $"/api/alerts/{editedId}", f.TokenA,
                 """{"condition":"Above","targetPrice":270}""");
             Assert.Equal(HttpStatusCode.OK, edit.StatusCode);
-            return new StockQuote(symbol, "USD", 260m, null, null, null, f.Clock.Now);
+            return Quote(symbol, 260m, f.Clock.Now);
         });
 
         var result = await monitor.RunOnceAsync();
@@ -101,16 +104,23 @@ public sealed class PriceAlertsSqlServerApiTests
         Assert.Equal("Active", edited.GetProperty("status").GetString());
         Assert.Equal(270m, edited.GetProperty("targetPrice").GetDecimal());
         Assert.Equal(JsonValueKind.Null, edited.GetProperty("triggeredPrice").ValueKind);
+        Assert.Equal(JsonValueKind.Null, edited.GetProperty("quoteSource").ValueKind);
+        Assert.Equal(JsonValueKind.Null, edited.GetProperty("quoteObservedAtUtc").ValueKind);
         var triggered = Assert.Single(await GetAlertsAsync(f, f.TokenB));
         Assert.Equal("Triggered", triggered.GetProperty("status").GetString());
         Assert.Equal(260m, triggered.GetProperty("triggeredPrice").GetDecimal());
+        Assert.Equal("TwelveData", triggered.GetProperty("quoteSource").GetString());
+        Assert.Equal(f.Clock.Now, triggered.GetProperty("quoteObservedAtUtc").GetDateTimeOffset());
     }
 
     private static PriceAlertMonitoringService CreateMonitor(
         PriceAlertsFixture f, StockLabDbContext db,
         Func<string, CancellationToken, Task<StockQuote?>> getQuote) =>
         new(db, new TestQuoteProvider(getQuote), new PriceAlertMonitoringBudget(Options.Create(new PriceAlertMonitoringOptions()), f.Clock),
-            f.Clock, NullLogger<PriceAlertMonitoringService>.Instance);
+            new MarketQuoteFreshnessPolicy(), f.Clock, NullLogger<PriceAlertMonitoringService>.Instance);
+
+    private static StockQuote Quote(string symbol, decimal price, DateTimeOffset observedAtUtc) =>
+        new(symbol, "USD", price, null, null, null, observedAtUtc, IsMarketOpen: true) { Source = QuoteSource.TwelveData };
 
     private sealed class TestQuoteProvider(Func<string, CancellationToken, Task<StockQuote?>> getQuote) : IMarketDataProvider
     {

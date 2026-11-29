@@ -125,5 +125,6 @@ public sealed class PriceAlertsController(IPriceAlertService priceAlertService) 
     private static PriceAlertResponse ToResponse(PriceAlert alert) => new(alert.Id, alert.Symbol, alert.Currency,
         alert.Condition, alert.TargetPrice, alert.Status, alert.TriggeredPrice,
         alert.TriggeredAtUtc is { } triggeredAt ? DateTime.SpecifyKind(triggeredAt, DateTimeKind.Utc) : null,
-        DateTime.SpecifyKind(alert.CreatedAtUtc, DateTimeKind.Utc), DateTime.SpecifyKind(alert.UpdatedAtUtc, DateTimeKind.Utc));
+        DateTime.SpecifyKind(alert.CreatedAtUtc, DateTimeKind.Utc), DateTime.SpecifyKind(alert.UpdatedAtUtc, DateTimeKind.Utc),
+        alert.QuoteSource, alert.QuoteObservedAtUtc);
 }

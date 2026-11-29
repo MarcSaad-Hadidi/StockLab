@@ -82,6 +82,32 @@ test('loads recorded triggers, displays exact prices and filters the persisted r
   } finally { await page.dispose() }
 })
 
+test('triggered alerts show only recorded quote provenance from the alerts API', async t => {
+  const observedAt = '2026-11-13T11:59:00Z'
+  const trigger = {
+    ...alert, condition: 'Above', status: 'Triggered', targetPriceDecimal: '100',
+    targetPrice: 100, triggeredPrice: 105, triggeredPriceDecimal: '105', triggeredAtUtc: '2026-11-13T12:00:00Z',
+  }
+  const api = createPriceAlertsApi('', async () => Response.json([
+    { ...trigger, quoteSource: 'Mock', quoteObservedAtUtc: observedAt },
+    { ...trigger, id: '12345678-0000-0000-0000-000000000002', symbol: 'MSFT', quoteSource: null, quoteObservedAtUtc: null },
+    { ...trigger, id: '12345678-0000-0000-0000-000000000003', symbol: 'NVDA' },
+  ]))
+  t.mock.method(priceAlertsApi, 'list', api.list)
+  const page = await mount()
+  try {
+    const rows = [...page.container.querySelectorAll('.alert-row')]
+    assert.equal(rows.length, 3)
+    const complete = rows.find(row => row.querySelector('.alert-asset strong')?.textContent === 'AAPL')!
+    const provenance = complete.querySelector('[data-market-provenance]')
+    assert.match(provenance?.textContent ?? '', /Quote observed on/)
+    assert.ok(provenance?.querySelector('.market-data-source-mock'))
+    assert.equal(provenance?.querySelector('time')?.getAttribute('datetime'), observedAt)
+    assert.equal(complete.querySelector('.alert-triggered-at')?.getAttribute('datetime'), trigger.triggeredAtUtc)
+    assert.ok(rows.filter(row => row !== complete).every(row => !row.querySelector('[data-market-provenance]')))
+  } finally { await page.dispose() }
+})
+
 test('changes the active state on confirmation and deletes only after confirmation', async t => {
   t.mock.method(priceAlertsApi, 'list', async () => [alert])
   let confirm!: (value: PriceAlert) => void

@@ -100,6 +100,8 @@ public sealed class PriceAlertsApiTests
         Assert.Equal("Active", alert.GetProperty("status").GetString());
         Assert.Null(alert.GetProperty("triggeredPrice").GetString());
         Assert.Null(alert.GetProperty("triggeredAtUtc").GetString());
+        Assert.Equal(JsonValueKind.Null, alert.GetProperty("quoteSource").ValueKind);
+        Assert.Equal(JsonValueKind.Null, alert.GetProperty("quoteObservedAtUtc").ValueKind);
         Assert.Equal(f.Clock.Now.UtcDateTime, alert.GetProperty("createdAtUtc").GetDateTime());
         Assert.Equal(f.Clock.Now.UtcDateTime, alert.GetProperty("updatedAtUtc").GetDateTime());
         Assert.EndsWith("Z", alert.GetProperty("createdAtUtc").GetString());
@@ -174,6 +176,8 @@ public sealed class PriceAlertsApiTests
     [InlineData("status", "\"Triggered\"")]
     [InlineData("triggeredPrice", "123")]
     [InlineData("triggeredAtUtc", "\"2026-10-04T00:00:00Z\"")]
+    [InlineData("quoteSource", "\"TwelveData\"")]
+    [InlineData("quoteObservedAtUtc", "\"2026-10-04T00:00:00Z\"")]
     [InlineData("createdAtUtc", "\"2026-10-04T00:00:00Z\"")]
     [InlineData("version", "\"AQ==\"")]
     [InlineData("currency", "\"CAD\"")]
@@ -390,6 +394,8 @@ public sealed class PriceAlertsApiTests
         Assert.Equal(251m, triggered.GetProperty("triggeredPrice").GetDecimal());
         Assert.Equal("251", triggered.GetProperty("triggeredPriceDecimal").GetString());
         Assert.EndsWith("Z", triggered.GetProperty("triggeredAtUtc").GetString());
+        Assert.Equal(JsonValueKind.Null, triggered.GetProperty("quoteSource").ValueKind);
+        Assert.Equal(JsonValueKind.Null, triggered.GetProperty("quoteObservedAtUtc").ValueKind);
         using var delete = await SendAsync(f.Client, "DELETE", $"/api/alerts/{id}", f.TokenA);
         Assert.Equal(HttpStatusCode.NoContent, delete.StatusCode);
         Assert.Empty(await GetAlertsAsync(f, f.TokenA));
@@ -518,7 +524,8 @@ public sealed class PriceAlertsApiTests
     }
 
     private static readonly string[] PublicFields = ["id", "symbol", "currency", "condition", "targetPrice", "status",
-        "triggeredPrice", "triggeredAtUtc", "createdAtUtc", "updatedAtUtc", "targetPriceDecimal", "triggeredPriceDecimal"];
+        "triggeredPrice", "triggeredAtUtc", "createdAtUtc", "updatedAtUtc", "quoteSource", "quoteObservedAtUtc",
+        "targetPriceDecimal", "triggeredPriceDecimal"];
     private static void AssertPublicFields(JsonElement alert) => Assert.Equal(PublicFields, alert.EnumerateObject().Select(p => p.Name));
 
     internal static async Task<Guid> CreateAlertAsync(PriceAlertsFixture f, string token, string symbol = "AAPL", string condition = "Above", decimal targetPrice = 250m)

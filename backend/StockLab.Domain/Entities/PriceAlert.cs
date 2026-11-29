@@ -12,6 +12,8 @@ public sealed class PriceAlert
     public string Status { get; set; } = "Active";
     public decimal? TriggeredPrice { get; set; }
     public DateTime? TriggeredAtUtc { get; set; }
+    public string? QuoteSource { get; set; }
+    public DateTimeOffset? QuoteObservedAtUtc { get; set; }
     public DateTime CreatedAtUtc { get; set; }
     public DateTime UpdatedAtUtc { get; set; }
     public byte[] Version { get; set; } = [];

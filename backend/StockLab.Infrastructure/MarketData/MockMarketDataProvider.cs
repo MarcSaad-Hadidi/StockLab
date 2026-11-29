@@ -45,7 +45,7 @@ public sealed class MockMarketDataProvider : IMarketDataProvider
             last.Volume,
             new DateTimeOffset(2026, 8, 28, 20, 0, 0, TimeSpan.Zero),
             stock.CompanyName, stock.Exchange, last.Open, last.High, last.Low, previousClose,
-            (long)bars.Average(bar => bar.Volume!.Value), false));
+            (long)bars.Average(bar => bar.Volume!.Value), false) { Source = QuoteSource.Mock });
     }
 
     public Task<IReadOnlyList<StockSearchResult>> SearchStocksAsync(

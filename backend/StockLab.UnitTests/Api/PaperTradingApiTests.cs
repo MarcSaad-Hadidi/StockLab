@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
+using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using Microsoft.AspNetCore.Mvc.Testing;
@@ -27,6 +28,90 @@ public sealed class PaperTradingApiTests
     private const string TestIssuer = "StockLab.Api.Tests";
     private const string TestAudience = "StockLab.Tests";
     private const string TestSigningKey = "test-only-signing-key-at-least-32-bytes-long";
+
+    [Theory]
+    [InlineData(-30, true, "BUY", "stale_quote")]
+    [InlineData(2, true, "BUY", "stale_quote")]
+    [InlineData(-2, false, "BUY", "market_closed")]
+    [InlineData(-30, true, "SELL", "stale_quote")]
+    [InlineData(-2, null, "BUY", "stale_quote")]
+    public async Task Freshness_rejects_ineligible_quote_without_financial_changes(int minutes, bool? marketOpen, string side, string code)
+    {
+        using var provider = CreateMarketFixture(ListingQuote("NASDAQ", DateTimeOffset.UtcNow.AddMinutes(minutes), marketOpen));
+        await using var fixture = await TradingApiFixture.CreateAsync(provider.Provider);
+        var account = await CreateSignedInAccountAsync(fixture, "freshness@example.com");
+
+        using var displayedQuote = await fixture.Client.GetAsync("/api/stocks/AAPL:NASDAQ/quote");
+        Assert.Equal(HttpStatusCode.OK, displayedQuote.StatusCode);
+        using var trade = await PostTradeAsync(fixture.Client, account.Token,
+            new { orderId = Guid.NewGuid(), side, symbol = "AAPL:NASDAQ", quantity = "1" });
+
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, trade.StatusCode);
+        Assert.Equal(code, await ErrorCodeAsync(trade));
+        using var scope = fixture.CreateScope();
+        var context = scope.ServiceProvider.GetRequiredService<StockLabDbContext>();
+        Assert.Equal(100_000m, (await context.Portfolios.SingleAsync()).CashBalance);
+        Assert.Empty(await context.Holdings.ToListAsync());
+        Assert.Empty(await context.Transactions.ToListAsync());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Historical_mock_orders_require_explicit_simulation(bool allowHistoricalSimulation)
+    {
+        await using var fixture = await TradingApiFixture.CreateAsync(allowHistoricalSimulation: allowHistoricalSimulation);
+        var account = await CreateSignedInAccountAsync(fixture, "mock-freshness@example.com");
+        using var trade = await PostTradeAsync(fixture.Client, account.Token,
+            new { orderId = Guid.NewGuid(), side = "BUY", symbol = "AAPL:NASDAQ", quantity = "1" });
+
+        using var scope = fixture.CreateScope();
+        var context = scope.ServiceProvider.GetRequiredService<StockLabDbContext>();
+        if (allowHistoricalSimulation)
+        {
+            Assert.Equal(HttpStatusCode.OK, trade.StatusCode);
+            var saved = await context.Transactions.SingleAsync();
+            Assert.Equal("Mock", saved.QuoteSource);
+            Assert.Equal(new DateTimeOffset(2026, 8, 28, 20, 0, 0, TimeSpan.Zero), saved.QuoteObservedAtUtc);
+        }
+        else
+        {
+            Assert.Equal(HttpStatusCode.UnprocessableEntity, trade.StatusCode);
+            Assert.Equal("simulation_disabled", await ErrorCodeAsync(trade));
+            Assert.Empty(await context.Transactions.ToListAsync());
+            Assert.Empty(await context.Holdings.ToListAsync());
+            Assert.Equal(100_000m, (await context.Portfolios.SingleAsync()).CashBalance);
+        }
+    }
+
+    [Fact]
+    public async Task Delayed_open_quote_preserves_observation_time_in_execution_replay_and_history()
+    {
+        var observed = DateTimeOffset.FromUnixTimeSeconds(DateTimeOffset.UtcNow.AddMinutes(-15).ToUnixTimeSeconds());
+        using var provider = CreateMarketFixture(ListingQuote("NASDAQ", observed));
+        await using var fixture = await TradingApiFixture.CreateAsync(provider.Provider);
+        var account = await CreateSignedInAccountAsync(fixture, "delayed@example.com");
+        var order = new { orderId = Guid.NewGuid(), side = "BUY", symbol = "AAPL:NASDAQ", quantity = "1" };
+        using var trade = await PostTradeAsync(fixture.Client, account.Token, order);
+        Assert.Equal(HttpStatusCode.OK, trade.StatusCode);
+        using var body = JsonDocument.Parse(await trade.Content.ReadAsStringAsync());
+        Assert.Equal("TwelveData", body.RootElement.GetProperty("quoteSource").GetString());
+        Assert.Equal(observed, body.RootElement.GetProperty("quoteObservedAtUtc").GetDateTimeOffset());
+
+        provider.Handler.Respond = (_, _) => Task.FromResult(TwelveDataProviderTests.Response(ListingQuote("NASDAQ", observed, false)));
+        using var replay = await PostTradeAsync(fixture.Client, account.Token, order);
+        Assert.Equal(HttpStatusCode.OK, replay.StatusCode);
+        Assert.Equal(await trade.Content.ReadAsStringAsync(), await replay.Content.ReadAsStringAsync());
+
+        using var request = new HttpRequestMessage(HttpMethod.Get, "/api/portfolio/transactions/history");
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", account.Token);
+        using var response = await fixture.Client.SendAsync(request);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        using var history = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        var row = Assert.Single(history.RootElement.GetProperty("items").EnumerateArray());
+        Assert.Equal("TwelveData", row.GetProperty("quoteSource").GetString());
+        Assert.Equal(observed, row.GetProperty("quoteObservedAtUtc").GetDateTimeOffset());
+    }
 
     [Theory]
     [InlineData("999999999999999.9999", "0.99999999", "999999989999999.999900000001", "market")]
@@ -75,8 +160,13 @@ public sealed class PaperTradingApiTests
         Assert.Equal(total, row.GetProperty("totalAmount").GetString());
     }
 
-    private static string ListingQuote(string exchange) =>
-        TwelveDataProviderTests.QuoteJson.Replace("\"currency\":\"USD\"", $"\"currency\":\"USD\",\"exchange\":\"{exchange}\"");
+    private static string ListingQuote(string exchange, DateTimeOffset? observedAt = null, bool? marketOpen = true)
+    {
+        var timestamp = (observedAt ?? DateTimeOffset.UtcNow).ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture);
+        var marketState = marketOpen.HasValue ? (marketOpen.Value ? ",\"is_market_open\":true" : ",\"is_market_open\":false") : "";
+        return TwelveDataProviderTests.QuoteJson.Replace("\"currency\":\"USD\"", $"\"currency\":\"USD\",\"exchange\":\"{exchange}\"")
+            .Replace("1787947200", timestamp + marketState);
+    }
 
     private static TwelveDataProviderTests.Fixture CreateMarketFixture(string quote) => CreateMarketFixture(_ => quote);
 
@@ -775,7 +865,8 @@ public sealed class PaperTradingApiTests
         public HttpClient Client { get; } = client;
         public IServiceScope CreateScope() => application.Services.CreateScope();
 
-        public static async Task<TradingApiFixture> CreateAsync(IMarketDataProvider? marketDataProvider = null)
+        public static async Task<TradingApiFixture> CreateAsync(IMarketDataProvider? marketDataProvider = null,
+            bool allowHistoricalSimulation = true)
         {
             var connection = new SqliteConnection("Data Source=:memory:");
             await connection.OpenAsync();
@@ -790,7 +881,8 @@ public sealed class PaperTradingApiTests
                         ["Jwt:Issuer"] = TestIssuer,
                         ["Jwt:Audience"] = TestAudience,
                         ["Jwt:SigningKey"] = TestSigningKey,
-                        ["MarketData:Provider"] = "Mock"
+                        ["MarketData:Provider"] = "Mock",
+                        ["MarketData:AllowSimulatedData"] = allowHistoricalSimulation.ToString()
                     }));
                 builder.ConfigureTestServices(services =>
                 {

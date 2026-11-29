@@ -72,6 +72,30 @@ async function mount(t: TestContext, handler: (request: Request, index: number) 
   }
 }
 
+test('transaction history shows the execution quote source and observation time only when recorded', async t => {
+  const response = await history().json()
+  const observedAt = '2026-10-26T11:58:00Z'
+  const original = response.items[0]
+  response.items = [
+    { ...original, quoteSource: 'TwelveData', quoteObservedAtUtc: observedAt },
+    { ...original, id: 'older-null', symbol: 'BBB', quoteSource: null, quoteObservedAtUtc: null },
+    { ...original, id: 'older-omitted', symbol: 'CCC' },
+  ]
+  response.totalCount = 3
+  response.summary.totalTrades = 3
+  const view = await mount(t, async () => Response.json(response))
+  try {
+    await view.tick()
+    const rows = [...view.container.querySelectorAll('tbody tr')]
+    assert.equal(rows.length, 3)
+    assert.deepEqual(rows.map(row => row.querySelector('.symbol-cell')?.textContent), ['AAA', 'BBB', 'CCC'])
+    const provenance = rows[0].cells[5].querySelector('[data-market-provenance]')
+    assert.match(provenance?.textContent ?? '', /Twelve Data.*Quote observed on/)
+    assert.equal(provenance?.querySelector('time')?.getAttribute('datetime'), observedAt)
+    assert.ok(rows.slice(1).every(row => !row.querySelector('[data-market-provenance]')))
+  } finally { await view.close() }
+})
+
 for (const language of ['en', 'fr']) {
   test(`Retry clears the old error and restores real rows, totals and pagination in ${language}`, async t => {
     await i18n.changeLanguage(language)

@@ -1,6 +1,7 @@
 import { isAlertPrice, type AlertCondition, type AlertStatus, type AlertTerms, type PriceAlert } from '../alerts/alertsData'
 import { getAuthorizationHeader } from '../auth/authStorage'
 import { handleUnauthorized } from '../auth/handleUnauthorized'
+import { hasValidPersistedQuoteProvenance } from './marketDataApi'
 
 export type PriceAlertErrorCode = 'unauthorized' | 'validation' | 'not_found' | 'triggered' | 'conflict'
   | 'offline' | 'invalid_response' | 'server_error'
@@ -32,7 +33,8 @@ function parseAlert(value: unknown, expectedId?: string): PriceAlert {
     || typeof value.currency !== 'string' || !/^[A-Z]{3}$/.test(value.currency)
     || typeof value.condition !== 'string' || !Object.hasOwn(conditions, value.condition)
     || typeof value.status !== 'string' || !Object.hasOwn(statuses, value.status)
-    || !isAlertPrice(value.targetPriceDecimal) || !isDate(value.createdAtUtc)) {
+    || !isAlertPrice(value.targetPriceDecimal) || !isDate(value.createdAtUtc)
+    || !hasValidPersistedQuoteProvenance(value)) {
     throw new PriceAlertApiError('invalid_response')
   }
   const status = statuses[value.status as keyof typeof statuses]
@@ -48,6 +50,8 @@ function parseAlert(value: unknown, expectedId?: string): PriceAlert {
     targetPrice: value.targetPriceDecimal, createdAtUtc: value.createdAtUtc,
     triggeredPrice: isAlertPrice(triggeredPrice) ? triggeredPrice : null,
     triggeredAtUtc: isDate(triggeredAtUtc) ? triggeredAtUtc : null,
+    ...(value.quoteSource !== undefined && { quoteSource: value.quoteSource }),
+    ...(value.quoteObservedAtUtc !== undefined && { quoteObservedAtUtc: value.quoteObservedAtUtc }),
   }
 }
 

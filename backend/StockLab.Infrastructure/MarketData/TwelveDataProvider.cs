@@ -27,7 +27,7 @@ public sealed class TwelveDataProvider(
                 OptionalText(root, "name"), OptionalText(root, "exchange"),
                 OptionalPrice(root, "open"), OptionalPrice(root, "high"), OptionalPrice(root, "low"),
                 OptionalPrice(root, "previous_close"), Volume(root, "average_volume"),
-                OptionalBoolean(root, "is_market_open"), FiftyTwoWeek(root)),
+                OptionalBoolean(root, "is_market_open"), FiftyTwoWeek(root)) { Source = QuoteSource.TwelveData },
             cancellationToken);
     }
 

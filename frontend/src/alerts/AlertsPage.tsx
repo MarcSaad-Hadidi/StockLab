@@ -1,6 +1,7 @@
 import { StockLogo, LogoAttribution } from '../market/StockLogo'
 import { Sidebar } from '../components/layout/Sidebar'
 import { TopBar } from '../components/layout/TopBar'
+import { MarketDataProvenance } from '../components/market-data/MarketDataProvenance'
 import { formatCurrency, localeForLanguage } from '../i18n/formatters'
 import { useTranslation } from 'react-i18next'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
@@ -95,7 +96,8 @@ function AlertRow({ alert, locked, onEdit, onToggle, onDelete }: {
   const { i18n, t } = useTranslation()
   const locale = localeForLanguage(i18n.language)
   const active = alert.status === 'active'
-  const canChange = alert.status !== 'triggered'
+  const triggered = alert.status === 'triggered'
+  const { quoteSource, quoteObservedAtUtc } = alert
   const toggleLabel = t(active ? 'alerts.disableAlert' : 'alerts.enableAlert', { symbol: alert.symbol })
   const editLabel = t('alerts.editAlert', { symbol: alert.symbol })
   const deleteLabel = t('alerts.deleteAlert', { symbol: alert.symbol })
@@ -105,10 +107,13 @@ function AlertRow({ alert, locked, onEdit, onToggle, onDelete }: {
     <div className="alert-cell alert-number"><span className="cell-label">{t('common.targetPrice')}</span><strong>{formatCurrency(alert.targetPrice, i18n.language, 2, alert.currency)}</strong></div>
     <div className="alert-cell alert-number">
       <span className="cell-label">{t('alerts.columns.triggeredPrice')}</span>
-      <strong>{formatCurrency(alert.triggeredPrice, i18n.language, 2, alert.currency)}</strong>
-      {alert.triggeredAtUtc && <time className="alert-triggered-at" dateTime={alert.triggeredAtUtc}>
-        {new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(alert.triggeredAtUtc))}
-      </time>}
+      <div className="alert-trigger-details">
+        <strong>{formatCurrency(alert.triggeredPrice, i18n.language, 2, alert.currency)}</strong>
+        {alert.triggeredAtUtc && <time className="alert-triggered-at" dateTime={alert.triggeredAtUtc}>
+          {new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(alert.triggeredAtUtc))}
+        </time>}
+        {triggered && (quoteSource || quoteObservedAtUtc) && <MarketDataProvenance compact source={quoteSource} asOfUtc={quoteObservedAtUtc} />}
+      </div>
     </div>
     <div className="alert-cell"><span className="cell-label">{t('common.status')}</span><StatusBadge status={alert.status} /></div>
     <div className="alert-cell alert-date">
@@ -116,7 +121,7 @@ function AlertRow({ alert, locked, onEdit, onToggle, onDelete }: {
       <time dateTime={alert.createdAtUtc}>{new Intl.DateTimeFormat(locale, { dateStyle: 'medium' }).format(new Date(alert.createdAtUtc))}</time>
     </div>
     <div className="alert-actions">
-      {canChange && <>
+      {!triggered && <>
         <button aria-label={editLabel} className="table-action" disabled={locked} title={editLabel} type="button" onClick={onEdit}><Icon name="edit" size={14} /></button>
         <button aria-label={toggleLabel} className={active ? 'table-action action-disable' : 'table-action action-enable'} disabled={locked} title={toggleLabel} type="button" onClick={onToggle}><Icon name={active ? 'pause' : 'play'} size={14} /></button>
       </>}
