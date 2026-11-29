@@ -616,6 +616,27 @@
       "triggered": "Triggered",
       "disabled": "Disabled"
     },
+    "monitoring": {
+      "statuses": {
+        "Monitoring": "Monitoring",
+        "Deferred": "Monitoring deferred",
+        "Unavailable": "Monitoring unavailable",
+        "Disabled": "Monitoring disabled",
+        "Pending": "Monitoring pending"
+      },
+      "reasons": {
+        "BudgetExhausted": "Quote request budget exhausted",
+        "CapacityWindow": "Waiting for monitoring capacity",
+        "QuoteUnavailable": "Stock quote unavailable",
+        "QuoteIneligible": "Stock quote could not be used",
+        "MarketClosed": "Market closed",
+        "CurrencyMismatch": "Quote currency differs from the alert currency",
+        "WorkerDisabled": "Automatic checks are turned off",
+        "RateLimited": "Quote provider rate limit reached"
+      },
+      "lastSuccessfulCheck": "Last successful check",
+      "nextCheck": "Next possible check"
+    },
     "disableAlert": "Disable {{symbol}} alert",
     "enableAlert": "Enable {{symbol}} alert",
     "editAlert": "Edit {{symbol}} alert",

@@ -614,6 +614,38 @@ namespace StockLab.Infrastructure.Persistence.Migrations
                         });
                 });
 
+            modelBuilder.Entity("StockLab.Domain.Entities.PriceAlertMonitoringState", b =>
+                {
+                    b.Property<Guid>("PriceAlertId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTime?>("AlertUpdatedAtUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<byte[]>("AlertVersion")
+                        .HasColumnType("varbinary(8)");
+
+                    b.Property<DateTime?>("CycleStartedAtUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<DateTime?>("LastSuccessfulCheckAtUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<DateTime?>("NextCheckAtUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("Reason")
+                        .HasColumnType("varchar(24)");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasColumnType("varchar(16)");
+
+                    b.HasKey("PriceAlertId");
+
+                    b.ToTable("PriceAlertMonitoringStates", (string)null);
+                });
+
             modelBuilder.Entity("StockLab.Domain.Entities.Transaction", b =>
                 {
                     b.Property<Guid>("Id")
@@ -945,6 +977,17 @@ namespace StockLab.Infrastructure.Persistence.Migrations
                     b.Navigation("User");
                 });
 
+            modelBuilder.Entity("StockLab.Domain.Entities.PriceAlertMonitoringState", b =>
+                {
+                    b.HasOne("StockLab.Domain.Entities.PriceAlert", "PriceAlert")
+                        .WithOne("MonitoringState")
+                        .HasForeignKey("StockLab.Domain.Entities.PriceAlertMonitoringState", "PriceAlertId")
+                        .OnDelete(DeleteBehavior.NoAction)
+                        .IsRequired();
+
+                    b.Navigation("PriceAlert");
+                });
+
             modelBuilder.Entity("StockLab.Domain.Entities.Transaction", b =>
                 {
                     b.HasOne("StockLab.Domain.Entities.Portfolio", "Portfolio")
@@ -977,6 +1020,11 @@ namespace StockLab.Infrastructure.Persistence.Migrations
                     b.Navigation("Holdings");
 
                     b.Navigation("Transactions");
+                });
+
+            modelBuilder.Entity("StockLab.Domain.Entities.PriceAlert", b =>
+                {
+                    b.Navigation("MonitoringState");
                 });
 
             modelBuilder.Entity("StockLab.Domain.Entities.User", b =>

@@ -6,9 +6,23 @@ namespace StockLab.UnitTests.Alerts;
 public sealed class PriceAlertMonitoringBudgetTests
 {
     [Fact]
+    public void Midnight_releases_only_the_first_hours_capacity()
+    {
+        var clock = new MonitoringClock();
+        clock.Advance(TimeSpan.FromHours(-12));
+        var budget = new PriceAlertMonitoringBudget(Options.Create(new PriceAlertMonitoringOptions()), clock);
+
+        Assert.Equal(9, Enumerable.Range(0, 200).Count(_ => budget.TryAcquire("AAPL")));
+        clock.Advance(TimeSpan.FromHours(1));
+        Assert.Equal(8, Enumerable.Range(0, 200).Count(_ => budget.TryAcquire("MSFT")));
+    }
+
+    [Fact]
     public void Concurrent_reservations_cannot_exceed_the_shared_daily_limit()
     {
-        var budget = new PriceAlertMonitoringBudget(Options.Create(new PriceAlertMonitoringOptions { DailyQuoteBudget = 50 }), new MonitoringClock());
+        var clock = new MonitoringClock();
+        clock.Advance(TimeSpan.FromHours(11));
+        var budget = new PriceAlertMonitoringBudget(Options.Create(new PriceAlertMonitoringOptions { DailyQuoteBudget = 50 }), clock);
         var acquired = 0;
 
         Parallel.For(0, 1000, _ =>

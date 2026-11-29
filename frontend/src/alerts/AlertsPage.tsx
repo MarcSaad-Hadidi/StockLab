@@ -7,7 +7,7 @@ import { useTranslation } from 'react-i18next'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { useAuthSession } from '../auth/useAuthUser'
 import type { PriceAlertErrorCode } from '../api/priceAlertsApi'
-import type { AlertCondition, AlertStatus, AlertTerms, PriceAlert } from './alertsData'
+import type { AlertCondition, AlertMonitoring, AlertStatus, AlertTerms, PriceAlert } from './alertsData'
 import { AlertForm } from './AlertForm'
 import { usePriceAlerts } from './usePriceAlerts'
 import './alerts.css'
@@ -85,6 +85,26 @@ function StatusBadge({ status }: { status: AlertStatus }) {
   return <span className={`status-badge status-${status}`}><i />{t(`alerts.statuses.${status}`)}</span>
 }
 
+function MonitoringDetails({ monitoring, alertStatus }: { monitoring: AlertMonitoring; alertStatus: AlertStatus }) {
+  const { i18n, t } = useTranslation()
+  const { status, reason, lastSuccessfulCheckAtUtc, nextCheckAtUtc } = monitoring
+  const showBadge = alertStatus !== 'disabled' || status !== 'Disabled'
+  if (!showBadge && !reason && !lastSuccessfulCheckAtUtc && !nextCheckAtUtc) return null
+
+  const formatTime = new Intl.DateTimeFormat(localeForLanguage(i18n.language), {
+    dateStyle: 'medium', timeStyle: 'medium', timeZone: 'UTC',
+  })
+  return <div className="alert-monitoring">
+    {showBadge && <span className={`monitoring-badge monitoring-${status.toLowerCase()}`}>{t(`alerts.monitoring.statuses.${status}`)}</span>}
+    {reason && <span>{t(`alerts.monitoring.reasons.${reason}`)}</span>}
+    {lastSuccessfulCheckAtUtc && <span>{t('alerts.monitoring.lastSuccessfulCheck')}{' '}
+      <time dateTime={lastSuccessfulCheckAtUtc}>{formatTime.format(new Date(lastSuccessfulCheckAtUtc))} UTC</time>
+    </span>}
+    {nextCheckAtUtc && <span>{t('alerts.monitoring.nextCheck')}{' '}
+      <time dateTime={nextCheckAtUtc}>{formatTime.format(new Date(nextCheckAtUtc))} UTC</time>
+    </span>}
+  </div>
+}
 
 function AlertRow({ alert, locked, onEdit, onToggle, onDelete }: {
   alert: PriceAlert
@@ -120,6 +140,7 @@ function AlertRow({ alert, locked, onEdit, onToggle, onDelete }: {
       <span className="cell-label">{t('common.created')}</span>
       <time dateTime={alert.createdAtUtc}>{new Intl.DateTimeFormat(locale, { dateStyle: 'medium' }).format(new Date(alert.createdAtUtc))}</time>
     </div>
+    {!triggered && alert.monitoring && <MonitoringDetails monitoring={alert.monitoring} alertStatus={alert.status} />}
     <div className="alert-actions">
       {!triggered && <>
         <button aria-label={editLabel} className="table-action" disabled={locked} title={editLabel} type="button" onClick={onEdit}><Icon name="edit" size={14} /></button>

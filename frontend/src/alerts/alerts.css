@@ -243,6 +243,30 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 3px s
 .alert-triggered-at { display: block; margin-top: 4px; color: var(--muted); }
 .alert-trigger-details { min-width: 0; }
 .alert-trigger-details > .market-data-provenance { margin-top: 4px; }
+.alert-monitoring {
+  display: flex;
+  grid-column: 1 / -1;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  min-width: 0;
+  color: var(--sl-dark-muted, #596779);
+  font-size: 11px;
+  line-height: 1.5;
+}
+.alert-monitoring time { color: var(--sl-dark-text, #34425c); font-weight: 600; white-space: nowrap; }
+.monitoring-badge { padding: 2px 6px; border-radius: 4px; font-weight: 700; }
+.monitoring-monitoring { color: var(--sl-dark-green, #176651); background: var(--sl-dark-green-bg, #e8f8f1); }
+.monitoring-deferred { color: var(--sl-dark-amber, #805113); background: var(--sl-dark-amber-bg, #fff4df); }
+.monitoring-unavailable { color: var(--sl-dark-red, #9a3344); background: var(--sl-dark-red-bg, #fff0f1); }
+.monitoring-disabled { color: var(--sl-dark-muted, #53617a); background: var(--sl-dark-surface-raised, #eef1f5); }
+.monitoring-pending { color: var(--sl-dark-accent, #2c5599); background: var(--sl-dark-surface-raised, #edf4ff); }
+@media (min-width: 761px) {
+  .alert-actions { grid-column: -2 / -1; grid-row: 1; }
+}
+@media (max-width: 760px) {
+  .alert-monitoring { font-size: 12px; }
+}
 .alerts-delete { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px; }
 .alerts-delete p { margin-right: auto; }
 .alerts-delete button { padding-inline: 12px; }

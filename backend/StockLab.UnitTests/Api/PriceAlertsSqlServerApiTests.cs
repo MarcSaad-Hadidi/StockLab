@@ -45,6 +45,56 @@ public sealed class PriceAlertsSqlServerApiTests
     }
 
     [LocalDbMonitoringFact]
+    public async Task Sql_reads_during_a_check_and_after_restart_keep_owned_monitoring_state()
+    {
+        await using var f = await PriceAlertsFixture.CreateAsync(localDb: true, allowSimulatedMonitoring: true);
+        var alertId = await CreateAlertAsync(f, f.TokenA, targetPrice: 500m);
+        f.Clock.Now = f.Clock.Now.AddMinutes(1);
+        await using var db = f.CreateDbContext();
+        var version = await db.PriceAlerts.Where(row => row.Id == alertId).Select(row => row.Version).SingleAsync();
+        var quoteRequested = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var monitor = CreateMonitor(f, db, async (symbol, ct) =>
+        {
+            quoteRequested.SetResult();
+            await release.Task.WaitAsync(TimeSpan.FromSeconds(15), ct);
+            return Quote(symbol, 250m, f.Clock.Now);
+        });
+
+        var cycle = monitor.RunOnceAsync();
+        try
+        {
+            await quoteRequested.Task.WaitAsync(TimeSpan.FromSeconds(15));
+            var reads = await Task.WhenAll(GetAlertsAsync(f, f.TokenA), GetAlertsAsync(f, f.TokenA));
+            Assert.All(reads, alerts =>
+            {
+                var monitoring = Assert.Single(alerts).GetProperty("monitoring");
+                Assert.Equal("Pending", monitoring.GetProperty("status").GetString());
+                Assert.Equal(JsonValueKind.Null, monitoring.GetProperty("lastSuccessfulCheckAtUtc").ValueKind);
+            });
+            Assert.Empty(await GetAlertsAsync(f, f.TokenB));
+        }
+        finally
+        {
+            release.TrySetResult();
+            await cycle;
+        }
+
+        Assert.Equal(version, await db.PriceAlerts.Where(row => row.Id == alertId).Select(row => row.Version).SingleAsync());
+        await f.RestartAsync();
+        var persisted = Assert.Single(await GetAlertsAsync(f, f.TokenA)).GetProperty("monitoring");
+        Assert.Equal("Monitoring", persisted.GetProperty("status").GetString());
+        Assert.Equal(f.Clock.Now.UtcDateTime, persisted.GetProperty("lastSuccessfulCheckAtUtc").GetDateTime());
+
+        using var edit = await SendAsync(f.Client, "PUT", $"/api/alerts/{alertId}", f.TokenA,
+            """{"condition":"Above","targetPrice":270}""");
+        Assert.Equal(HttpStatusCode.OK, edit.StatusCode);
+        var updated = Assert.Single(await GetAlertsAsync(f, f.TokenA)).GetProperty("monitoring");
+        Assert.Equal("Pending", updated.GetProperty("status").GetString());
+        Assert.Equal(JsonValueKind.Null, updated.GetProperty("lastSuccessfulCheckAtUtc").ValueKind);
+    }
+
+    [LocalDbMonitoringFact]
     public async Task Sql_overlapping_cycles_record_one_trigger_and_the_api_reads_it_after_restart()
     {
         await using var f = await PriceAlertsFixture.CreateAsync(localDb: true);

@@ -19,6 +19,7 @@ export function usePriceAlerts(authorization: string | null) {
   const [listing, setListing] = useState<Listing | null>(null)
   const [saving, setSaving] = useState(false)
   const mutation = useRef<AbortController | null>(null)
+  const requestedAttempt = useRef(attempt)
 
   useEffect(() => {
     if (!authorization) return
@@ -39,9 +40,19 @@ export function usePriceAlerts(authorization: string | null) {
   const loading = authorization !== null && listing?.attempt !== attempt
   const loadError = authorization === null ? 'unauthorized' : loading ? undefined : listing?.error
 
+  function hasCurrentListing() {
+    return authorization !== null && getAuthorizationHeader()?.Authorization === authorization
+      && !mutation.current && listing?.attempt === requestedAttempt.current
+  }
+
+  function reload() {
+    // Hold the read slot immediately, including the period before React starts the effect.
+    requestedAttempt.current += 1
+    setAttempt(requestedAttempt.current)
+  }
+
   async function change(action: Mutation): Promise<Result> {
-    if (!authorization || getAuthorizationHeader()?.Authorization !== authorization
-      || mutation.current || loading || loadError) return { ok: false }
+    if (!authorization || !hasCurrentListing() || loadError) return { ok: false }
 
     const controller = new AbortController()
     const signal = controller.signal
@@ -80,7 +91,7 @@ export function usePriceAlerts(authorization: string | null) {
       if (!isCurrent()) return { ok: false }
       const code = errorCode(error)
       // Reconcile conflicts and writes with an unknown outcome without replaying them.
-      if (code !== 'validation') setAttempt(value => value + 1)
+      if (code !== 'validation') reload()
       return { ok: false, error: code }
     } finally {
       if (mutation.current === controller) {
@@ -92,6 +103,6 @@ export function usePriceAlerts(authorization: string | null) {
 
   return {
     alerts: listing?.alerts ?? [], loading, loadError, saving, change,
-    refresh: () => { if (!mutation.current && !loading) setAttempt(value => value + 1) },
+    refresh: () => { if (hasCurrentListing()) reload() },
   }
 }
