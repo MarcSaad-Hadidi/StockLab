@@ -226,6 +226,8 @@ test('Watchlist renders persisted rows, partial quotes, currency and real dates 
     const rows = view.container.querySelectorAll('.watchlist-row')
     assert.equal(rows.length, 2)
     assert.equal(rows[0].querySelector('.watchlist-symbol strong')?.textContent, 'AAPL')
+    assert.equal(rows[0].querySelector('.market-stock-logo-symbol')?.textContent, 'AAPL')
+    assert.equal(view.container.querySelectorAll('.market-stock-logo img').length, 0)
     assert.match(rows[0].textContent!, /CA\$200\.00/)
     assert.equal(rows[1].querySelector('.watchlist-price strong')?.textContent, '—')
     assert.equal(view.container.querySelectorAll('.summary-card strong')[3].textContent, '+2.00%')

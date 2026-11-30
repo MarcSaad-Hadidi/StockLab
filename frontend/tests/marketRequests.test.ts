@@ -157,7 +157,24 @@ test("independent quote and history failures preserve successful price; no polli
   }
 });
 
-test("company logos load automatically and broken images retain the ticker fallback", async () => {
+test("stock badges keep account-linked symbols local by default", async () => {
+  Object.assign(globalThis, { React: await import("react") });
+  const { StockLogo } = await import("../src/market/StockLogo.tsx");
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  try {
+    await act(async () => root.render(createElement(StockLogo, { symbol: "MSFT:NASDAQ" })));
+    assert.equal(host.querySelectorAll("img").length, 0, "a private symbol must not issue an image request");
+    assert.equal(host.textContent, "MSFT");
+    assert.equal(host.querySelector("span")?.title, "MSFT:NASDAQ");
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+  }
+});
+
+test("public market logos use a fixed provider and broken images retain the ticker fallback", async () => {
   // The node test harness uses classic JSX for imported components.
   Object.assign(globalThis, { React: await import("react") });
   const { StockLogo } = await import("../src/market/StockLogo.tsx");
@@ -177,7 +194,7 @@ test("company logos load automatically and broken images retain the ticker fallb
   const root = createRoot(host);
   try {
     await act(async () =>
-      root.render(createElement(StockLogo, { symbol: "MSFT" })),
+      root.render(createElement(StockLogo, { symbol: "MSFT", allowExternalLogo: true })),
     );
     await pause();
     assert.equal(calls, 0);
@@ -187,10 +204,12 @@ test("company logos load automatically and broken images retain the ticker fallb
     await act(async () => img.dispatchEvent(new dom.window.Event("error")));
     assert.equal(host.textContent, "MSFT");
     assert.equal(calls, 0);
-    await act(async () => root.render(createElement(StockLogo, { symbol: "TSLA:NASDAQ" })));
+    await act(async () => root.render(createElement(StockLogo, { symbol: "TSLA:NASDAQ", allowExternalLogo: true })));
     assert.equal(host.querySelector('img')?.getAttribute('src'), 'https://api.elbstream.com/logos/symbol/TSLA');
-    await act(async () => root.render(createElement(StockLogo, { symbol: "ABC:LSE" })));
+    await act(async () => root.render(createElement(StockLogo, { symbol: "ABC:LSE", allowExternalLogo: true })));
     assert.equal(host.querySelector('img'), null, 'Never substitute a US logo for a foreign ticker');
+    await act(async () => root.render(createElement(StockLogo, { symbol: "https://example.test/ticker", allowExternalLogo: true })));
+    assert.equal(host.querySelectorAll('img').length, 0, 'Never allow a symbol to supply an arbitrary URL');
   } finally {
     await act(async () => root.unmount());
     host.remove();
@@ -225,6 +244,8 @@ test("Stock Details keeps a real supplied quote when enrichment/history fail and
     await pause(120);
     assert.match(document.body.textContent!, /321.45/);
     assert.match(document.body.textContent!, /Test Tesla/);
+    assert.equal(document.querySelector(".market-stock-logo-symbol")?.textContent, "TSLA");
+    assert.equal(document.querySelectorAll(".market-stock-logo img, .stock-logo-attribution").length, 0);
     const loadInsights = Array.from(document.querySelectorAll('button')).find(button => button.textContent?.trim() === i18n.t('marketApi.loadInsights'));
     assert.ok(loadInsights);
     await act(async () => loadInsights.click());
@@ -413,6 +434,8 @@ for (const mode of ["partial", "total"] as const) {
       await act(async () => root.render(createElement(MarketPage, { onOpenStock() {} })));
       await pause();
       const popular = document.querySelector(".market-overview-card-popular")!;
+      assert.equal(popular.querySelector(".market-stock-logo img")?.getAttribute("src"), "https://api.elbstream.com/logos/symbol/AAPL");
+      assert.equal(document.querySelector(".stock-logo-attribution a")?.getAttribute("href"), "https://elbstream.com");
       assert.equal(document.querySelectorAll('.market-overview-card-positive .market-overview-row, .market-overview-card-negative .market-overview-row').length, 0, 'Unavailable rankings never fall back to popular quotes');
       assert.ok(popular.querySelector('[role="alert"]'));
       assert.equal(popular.querySelectorAll(".market-stock-quote strong").length, 5);
