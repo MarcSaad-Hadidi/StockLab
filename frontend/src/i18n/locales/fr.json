@@ -1206,6 +1206,7 @@
     "invalid": "Cette requête ou cet intervalle est indisponible. Choisissez une autre période.",
     "notFound": "Actif introuvable.",
     "rateLimited": "Trop de requêtes. Réessayez plus tard.",
+    "providerRateLimited": "Le fournisseur de données de marché a atteint sa limite de crédits. Réessayez plus tard.",
     "invalidResponse": "Les données de marché sont illisibles. Réessayez plus tard.",
     "unavailable": "Les données de marché sont temporairement indisponibles.",
     "timeout": "Le délai de chargement a expiré. Réessayez.",

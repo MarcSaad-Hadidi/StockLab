@@ -390,6 +390,8 @@ test("Market filters search by asset class, resets pages, and opens a crypto pai
     await act(async () => document.querySelectorAll<HTMLButtonElement>(".market-page-arrow")[1].click());
     assert.deepEqual(symbols(), ["STOCK11", etf.symbol, crypto.symbol, indexedSearchResult.symbol, index.symbol]);
 
+    await filter("Stocks");
+    assert.deepEqual(symbols(), stocks.slice(0, 10).map(stock => stock.symbol));
     await filter("ETFs");
     assert.deepEqual(symbols(), [etf.symbol]);
     await filter("Indices");
@@ -400,6 +402,98 @@ test("Market filters search by asset class, resets pages, and opens a crypto pai
     assert.deepEqual(symbols(), [crypto.symbol]);
     await act(async () => document.querySelector<HTMLButtonElement>(".market-results-table .market-symbol-cell")!.click());
     assert.deepEqual(opened, [[crypto.symbol, crypto.instrumentType]]);
+  } finally {
+    await act(async () => root.unmount());
+    Object.assign(marketDataApi, original);
+  }
+});
+
+test("Market ranks exact NVIDIA names and tickers ahead of partial matches while keeping listings distinct", async () => {
+  Object.assign(globalThis, { React: await import("react") });
+  await i18n.changeLanguage("en");
+  const { MarketPage } = await import("../src/market/MarketPage.tsx");
+  const { marketDataApi } = await import("../src/api/marketDataClient.ts");
+  const original = { browse: marketDataApi.browse, search: marketDataApi.search, movers: marketDataApi.movers };
+  const warrant = { symbol: "FD8PTX:MTA", companyName: "Put Warrant on NVIDIA Corp.", exchange: "MTA", currency: "EUR", instrumentType: "Warrant" };
+  const italian = { symbol: "4NVDA:MTA", companyName: "NVIDIA", exchange: "MTA", currency: "EUR", instrumentType: "Common Stock" };
+  const nasdaq = { symbol: "NVDA:NASDAQ", companyName: "NVIDIA Corporation", exchange: "NASDAQ", currency: "USD", instrumentType: "Common Stock" };
+  const toronto = { symbol: "NVDA:TSX", companyName: "Nvidia Corporation", exchange: "TSX", currency: "CAD", instrumentType: "Depositary Receipt" };
+  const etf = { symbol: "NVDX:NASDAQ", companyName: "NVIDIA Leveraged ETF", exchange: "NASDAQ", currency: "USD", instrumentType: "ETF" };
+  const terms: string[] = [];
+  marketDataApi.browse = async () => [];
+  marketDataApi.search = async term => {
+    terms.push(term);
+    if (term.includes(":")) return [];
+    return [italian, warrant, etf, toronto, nasdaq, nasdaq];
+  };
+  marketDataApi.movers = async () => ({ lastUpdated: null, gainers: [], losers: [], mostActive: [] });
+  const root = createRoot(document.getElementById("root")!);
+  const symbols = () => [...document.querySelectorAll(".market-results-table .market-symbol-cell strong")].map(node => node.textContent);
+  try {
+    await act(async () => root.render(createElement(MarketPage, { onOpenStock() {} })));
+    const input = document.querySelector<HTMLInputElement>(".market-search-bar input")!;
+    const query = async (value: string) => {
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")!.set!.call(input, value);
+        input.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+      });
+      await pause(520);
+    };
+
+    await query("   nViDiA  ");
+    assert.deepEqual(symbols(), [nasdaq.symbol, italian.symbol, toronto.symbol, etf.symbol, warrant.symbol]);
+    await query("NVIDIA");
+    assert.deepEqual(terms, ["NVIDIA"], "case and whitespace changes reuse the same search");
+    await query("  NVIDIA   Corporation ");
+    assert.equal(terms.at(-1), "NVIDIA CORPORATION");
+    assert.equal(symbols()[0], nasdaq.symbol);
+    await query("NVDA");
+    assert.deepEqual(symbols().slice(0, 2), [nasdaq.symbol, toronto.symbol]);
+    await query(" nvda : tsx ");
+    assert.equal(terms.at(-1), "NVDA", "an exchange qualifier reuses the provider lookup for the ticker");
+    assert.equal(symbols()[0], toronto.symbol);
+    await query("NVID");
+    assert.ok(symbols().indexOf(etf.symbol) < symbols().indexOf(warrant.symbol), "a name prefix outranks an internal match");
+  } finally {
+    await act(async () => root.unmount());
+    Object.assign(marketDataApi, original);
+  }
+});
+
+test("Market distinguishes empty results, an unavailable API, and the upstream credit limit", async () => {
+  Object.assign(globalThis, { React: await import("react") });
+  await i18n.changeLanguage("en");
+  const { MarketPage } = await import("../src/market/MarketPage.tsx");
+  const { marketDataApi } = await import("../src/api/marketDataClient.ts");
+  const original = { browse: marketDataApi.browse, search: marketDataApi.search, movers: marketDataApi.movers };
+  const api = createMarketDataApi("https://stocklab.example.test", async input => {
+    const term = new URL(String(input)).searchParams.get("query")?.toLowerCase();
+    if (term === "empty") return Response.json([]);
+    if (term === "quota") return Response.json({ error: "market_data_provider_rate_limited" }, { status: 503 });
+    return Response.json({ error: "market_data_provider_unavailable" }, { status: 503 });
+  });
+  marketDataApi.search = api.search;
+  marketDataApi.browse = async () => [];
+  marketDataApi.movers = async () => ({ lastUpdated: null, gainers: [], losers: [], mostActive: [] });
+  const root = createRoot(document.getElementById("root")!);
+  try {
+    await act(async () => root.render(createElement(MarketPage, { onOpenStock() {} })));
+    const panel = document.querySelector(".market-results-panel")!;
+    const input = document.querySelector<HTMLInputElement>(".market-search-bar input")!;
+    for (const [term, message] of [["empty", "market.noAssetsFound"], ["offline", "marketApi.unavailable"], ["quota", "marketApi.providerRateLimited"]]) {
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")!.set!.call(input, term);
+        input.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+      });
+      await pause(520);
+      if (term === "empty") {
+        assert.equal(panel.querySelector(".market-empty-state")?.textContent?.trim(), i18n.t(message));
+        assert.equal(panel.querySelectorAll('[role="alert"]').length, 0);
+      } else {
+        assert.equal(panel.querySelector('[role="alert"] p')?.textContent, i18n.t(message));
+        assert.equal(panel.querySelectorAll(".market-empty-state").length, 0);
+      }
+    }
   } finally {
     await act(async () => root.unmount());
     Object.assign(marketDataApi, original);

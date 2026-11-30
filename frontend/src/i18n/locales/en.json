@@ -1206,6 +1206,7 @@
     "invalid": "This request or interval is not supported. Choose another period.",
     "notFound": "Asset not found.",
     "rateLimited": "Too many requests. Please try again later.",
+    "providerRateLimited": "The market data provider has reached its request limit. Try again later.",
     "invalidResponse": "Market data could not be read. Please try again later.",
     "unavailable": "Market data is temporarily unavailable. Please try again later.",
     "timeout": "Market data timed out. Please try again.",

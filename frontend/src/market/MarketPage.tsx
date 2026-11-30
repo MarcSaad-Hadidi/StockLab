@@ -1,11 +1,11 @@
-import { useCallback, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { marketDataApi } from "../api/marketDataClient";
 import type { StockSearchResult } from "../api/marketDataApi";
 import { MarketShell } from "./MarketShell";
 import { MarketIcon } from "./marketIcons";
 import { LogoAttribution, StockLogo } from "./StockLogo";
-import { assetCategories, canWatchSymbol, loadFeaturedQuotes, loadMarketCatalog, matchesAssetFilter, type MarketAssetFilter } from "./marketData";
+import { assetCategories, canWatchSymbol, loadFeaturedQuotes, loadMarketCatalog, parseMarketSearch, rankMarketSearchResults, type MarketAssetFilter } from "./marketData";
 import { money } from "./stockDetailsData";
 import { useMarketRequest } from "./useMarketRequest";
 import { MarketRequestStatus } from "./MarketRequestStatus";
@@ -24,7 +24,7 @@ export function MarketPage({
   const [query, setQuery] = useState("");
   const [page, setPage] = useState(1);
   const [assetFilter, setAssetFilter] = useState<MarketAssetFilter>("all");
-  const assetTerm = query.trim();
+  const { term: assetTerm, lookup } = useMemo(() => parseMarketSearch(query), [query]);
   const isSearching = assetTerm.length > 0;
   const loadCatalog = useCallback(
     (signal: AbortSignal) => loadMarketCatalog(assetFilter, marketDataApi.browse, signal),
@@ -52,20 +52,18 @@ export function MarketPage({
     if (success && sessionToken) setWatchlistNotice({ symbol, key: removing ? 'watchlist.removedToast' : 'watchlist.addedToast', sessionToken });
   }
   const load = useCallback(
-    (signal: AbortSignal) => marketDataApi.search(assetTerm, signal),
-    [assetTerm],
+    (signal: AbortSignal) => marketDataApi.search(lookup, signal),
+    [lookup],
   );
-  const search = useMarketRequest(assetTerm, load, isSearching, 450);
+  const search = useMarketRequest(lookup, load, isSearching, 450);
   const loadIndices = useCallback(
-    (signal: AbortSignal) => marketDataApi.browse("indices", signal, assetTerm),
-    [assetTerm],
+    (signal: AbortSignal) => marketDataApi.browse("indices", signal, lookup),
+    [lookup],
   );
-  const indexSearch = useMarketRequest(assetTerm, loadIndices,
+  const indexSearch = useMarketRequest(lookup, loadIndices,
     isSearching && (assetFilter === "all" || assetFilter === "indices"), 450);
-  const matches = [...(search.data ?? []), ...(indexSearch.data ?? [])]
-    .filter(asset => matchesAssetFilter(asset, assetFilter));
   const results = isSearching
-    ? [...new Map(matches.map(asset => [asset.symbol, asset])).values()]
+    ? rankMarketSearchResults([...(search.data ?? []), ...(indexSearch.data ?? [])], assetTerm, assetFilter)
     : catalog.data?.assets ?? [];
   const openAsset = (asset: StockSearchResult) => onOpenStock(asset.symbol, asset.instrumentType);
   const rankedMovers = (positive: boolean) =>

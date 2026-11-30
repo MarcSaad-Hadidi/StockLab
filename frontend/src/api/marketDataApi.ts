@@ -125,12 +125,15 @@ export type HistoryQuery = {
 };
 export class MarketDataError extends Error {
   readonly status: number;
-  constructor(status: number) {
+  readonly providerRateLimited: boolean;
+  constructor(status: number, providerRateLimited = false) {
     super("Market data request failed");
     this.status = status;
+    this.providerRateLimited = providerRateLimited;
   }
 }
 export function errorKey(error: unknown) {
+  if (error instanceof MarketDataError && error.providerRateLimited) return "marketApi.providerRateLimited";
   const status = error instanceof MarketDataError ? error.status : 0;
   return `marketApi.${({ 400: "invalid", 404: "notFound", 429: "rateLimited", 502: "invalidResponse", 503: "unavailable", 504: "timeout", 500: "serverError" } as Record<number, string>)[status] ?? "offline"}`;
 }
@@ -262,7 +265,12 @@ export function createMarketDataApi(
       signal.throwIfAborted();
       throw new MarketDataError(0);
     }
-    if (!response.ok) throw new MarketDataError(response.status);
+    if (!response.ok) {
+      // The backend distinguishes an upstream credit limit through its error code on HTTP 503.
+      const problem: unknown = response.status === 503 ? await response.json().catch(() => null) : null;
+      signal.throwIfAborted();
+      throw new MarketDataError(response.status, record(problem) && problem.error === "market_data_provider_rate_limited");
+    }
     let value: unknown;
     try {
       value = await response.json();
