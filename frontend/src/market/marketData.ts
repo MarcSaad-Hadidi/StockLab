@@ -1,4 +1,4 @@
-import type { MarketAssetCategory, StockQuote, StockSearchResult } from "../api/marketDataApi.ts";
+import { errorKey, type MarketAssetCategory, type StockQuote, type StockSearchResult } from "../api/marketDataApi.ts";
 
 export const assetCategories = ["stocks", "etfs", "indices", "crypto"] as const;
 export type MarketAssetFilter = "all" | MarketAssetCategory;
@@ -88,31 +88,70 @@ export async function loadMarketCatalog(
   return { assets, partial: failure !== undefined };
 }
 
-/** Maximum of five featured quotes, with three concurrent requests and no polling. */
-export async function loadFeaturedQuotes(
-  assets: StockSearchResult[],
+export type MarketQuoteResult = { quote: StockQuote; error?: never } | { quote?: never; error: string };
+
+export function createMarketQuoteLoader(
   load: (symbol: string, signal: AbortSignal) => Promise<StockQuote>,
-  signal: AbortSignal,
+  onUpdate: (results: Map<string, MarketQuoteResult>) => void,
 ) {
-  const results: { symbol: string; quote?: StockQuote; failed?: boolean }[] =
-    assets.slice(0, 5).map(({ symbol }) => ({ symbol }));
-  let cursor = 0;
-  let firstFailure: unknown;
-  await Promise.all(
-    Array.from({ length: 3 }, async () => {
-      while (cursor < results.length) {
-        signal.throwIfAborted();
-        const item = results[cursor++];
-        try {
-          item.quote = await load(item.symbol, signal);
-        } catch (error) {
-          signal.throwIfAborted();
-          item.failed = true;
-          firstFailure ??= error;
+  let requested = new Set<string>();
+  const inFlight = new Map<string, AbortController>();
+  const settled = new Map<string, MarketQuoteResult>();
+  const publish = () => onUpdate(new Map(settled));
+
+  async function request(symbol: string, { signal }: AbortController) {
+    let result: MarketQuoteResult;
+    try {
+      result = { quote: await load(symbol, signal) };
+    } catch (error) {
+      result = { error: errorKey(error) };
+    }
+    if (signal.aborted) return;
+    inFlight.delete(symbol);
+    settled.set(symbol, result);
+    publish();
+    startNext();
+  }
+
+  function startNext() {
+    for (const symbol of requested) {
+      if (inFlight.size === 3) break;
+      if (settled.has(symbol) || inFlight.has(symbol)) continue;
+      const controller = new AbortController();
+      inFlight.set(symbol, controller);
+      void request(symbol, controller);
+    }
+  }
+
+  return {
+    setSymbols(symbols: readonly string[]) {
+      requested = new Set(symbols);
+      // Preserve overlapping rows while a filter, search source, or page changes.
+      for (const [symbol, controller] of inFlight) {
+        if (!requested.has(symbol)) {
+          controller.abort();
+          inFlight.delete(symbol);
         }
       }
-    }),
-  );
-  if (results.length && results.every((item) => item.failed)) throw firstFailure;
-  return results;
+      const count = settled.size;
+      for (const symbol of settled.keys()) {
+        if (!requested.has(symbol)) settled.delete(symbol);
+      }
+      if (settled.size !== count) publish();
+      queueMicrotask(startNext);
+    },
+    retry() {
+      for (const symbol of requested) {
+        if (settled.get(symbol)?.error) settled.delete(symbol);
+      }
+      publish();
+      startNext();
+    },
+    dispose() {
+      requested.clear();
+      for (const controller of inFlight.values()) controller.abort();
+      inFlight.clear();
+      settled.clear();
+    },
+  };
 }

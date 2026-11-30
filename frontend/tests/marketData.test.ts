@@ -6,14 +6,12 @@ import {
   MarketDataError,
 } from "../src/api/marketDataApi.ts";
 import {
-  loadFeaturedQuotes,
   loadMarketCatalog,
+  createMarketQuoteLoader,
+  type MarketQuoteResult,
 } from "../src/market/marketData.ts";
 import { stockDetailsRoute } from "../src/market/marketRoutes.ts";
 const signal = () => new AbortController().signal;
-const featured = ["AAPL", "MSFT", "NVDA", "AMZN", "GOOGL"].map(symbol => ({
-  symbol, companyName: symbol, exchange: "NASDAQ", currency: "USD", instrumentType: "Common Stock",
-}));
 const quote = {
   symbol: "AAPL",
   price: 204.5, priceDecimal: '204.5',
@@ -86,7 +84,7 @@ test("the All catalog shows each available category even when one catalog fails"
   assert.deepEqual(catalog.assets.map(asset => asset.symbol), ["AAPL", "SPX", "BTC/USD", "MSFT"]);
   assert.equal(catalog.partial, true);
 });
-test("encodes symbols and queries, sends cancellation, never requests search result quotes", async () => {
+test("encodes symbols and queries and leaves quote loading to the search caller", async () => {
   const calls: string[] = [];
   const token = signal();
   const api = createMarketDataApi(
@@ -222,11 +220,13 @@ test("aborted late response is discarded and not cached", async () => {
   assert.equal(count, 2);
 });
 
-test("five popular quotes use at most three concurrent calls and tolerate one failure", async () => {
+test("visible quotes use at most three concurrent calls and publish successes alongside failures", async () => {
   let active = 0,
     maximum = 0,
     calls = 0;
-  const rows = await loadFeaturedQuotes([...featured, { ...featured[0], symbol: "EXTRA" }], async (symbol) => {
+  const symbols = ["AAPL", "MSFT", "NVDA", "AMZN", "GOOGL", "SPY:NYSE"];
+  const { promise, resolve } = Promise.withResolvers<Map<string, MarketQuoteResult>>();
+  const loader = createMarketQuoteLoader(async (symbol) => {
     calls++;
     active++;
     maximum = Math.max(maximum, active);
@@ -234,11 +234,16 @@ test("five popular quotes use at most three concurrent calls and tolerate one fa
     active--;
     if (symbol === "NVDA") throw new Error("offline");
     return { ...quote, symbol };
-  }, signal());
-  assert.equal(calls, 5);
+  }, current => {
+    if (current.size === symbols.length) resolve(current);
+  });
+  loader.setSymbols([...symbols, "SPY:NYSE"]);
+  const rows = await promise;
+  assert.equal(calls, 6);
   assert.equal(maximum, 3);
-  assert.equal(rows.filter((row) => row.quote).length, 4);
-  assert.equal(rows.find((row) => row.symbol === "NVDA")?.failed, true);
+  assert.equal([...rows.values()].filter((row) => row.quote).length, 5);
+  assert.equal(rows.get("SPY:NYSE")?.quote?.price, 204.5);
+  assert.equal(rows.get("NVDA")?.error, "marketApi.offline");
 });
 test("enrichment uses StockLab only, has independent long caches and safe failures", async () => {
   const calls: string[] = [];
@@ -312,28 +317,37 @@ test("logo cache lasts thirty days with no repeated request during its lifetime"
   } finally { Date.now = originalNow; }
 });
 
-test("all five featured quotes preserve actual upstream values", async () => {
-  const rows = await loadFeaturedQuotes(featured, async symbol => ({ ...quote, symbol }), signal());
-  assert.equal(rows.length, 5);
-  assert.ok(rows.every(row => row.quote?.price === 204.5 && !row.failed));
-});
+test("quote requests stay in flight for overlapping rows and discard results for rows that leave", async () => {
+  const inFlight = new Map<string, { complete: () => void; signal: AbortSignal }>();
+  const rendered: string[][] = [];
+  const calls: string[] = [];
+  const loader = createMarketQuoteLoader(async (symbol, signal) => {
+    calls.push(symbol);
+    await new Promise<void>(complete => inFlight.set(symbol, { complete, signal }));
+    return { ...quote, symbol };
+  }, results => rendered.push([...results.keys()]));
+  loader.setSymbols(["AAPL", "MSFT", "NVDA", "AMZN", "GOOGL"]);
+  await Promise.resolve();
+  assert.deepEqual([...inFlight.keys()], ["AAPL", "MSFT", "NVDA"]);
+  inFlight.get("AAPL")!.complete();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.deepEqual(rendered, [["AAPL"]]);
+  assert.ok(inFlight.has("AMZN"));
 
-for (const status of [0, 429, 503]) {
-  test("total featured failure propagates the safe error, status " + status, async () => {
-    const error = new MarketDataError(status);
-    await assert.rejects(loadFeaturedQuotes(featured, async () => { throw error; }, signal()),
-      caught => caught === error);
-  });
-}
+  loader.setSymbols(["AAPL", "NVDA", "AMZN", "SPY:NYSE"]);
+  await Promise.resolve();
+  assert.equal(inFlight.get("MSFT")!.signal.aborted, true);
+  assert.equal(inFlight.get("NVDA")!.signal.aborted, false);
+  assert.deepEqual(calls, ["AAPL", "MSFT", "NVDA", "AMZN", "SPY:NYSE"]);
+  inFlight.get("MSFT")!.complete();
+  inFlight.get("NVDA")!.complete();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.deepEqual(rendered, [["AAPL"], ["AAPL", "NVDA"]]);
+  assert.equal(inFlight.has("GOOGL"), false);
 
-test("featured retry recovers from total failure without fake prices", async () => {
-  let available = false;
-  const load = async (symbol: string) => {
-    if (!available) throw new MarketDataError(503);
-    return { ...quote, symbol, price: 123.45, priceDecimal: '123.45' };
-  };
-  await assert.rejects(loadFeaturedQuotes(featured, load, signal()));
-  available = true;
-  const rows = await loadFeaturedQuotes(featured, load, signal());
-  assert.deepEqual(rows.map(row => row.quote?.price), [123.45, 123.45, 123.45, 123.45, 123.45]);
+  loader.dispose();
+  inFlight.get("AMZN")!.complete();
+  inFlight.get("SPY:NYSE")!.complete();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.deepEqual(rendered, [["AAPL"], ["AAPL", "NVDA"]]);
 });
