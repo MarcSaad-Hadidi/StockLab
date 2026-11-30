@@ -110,7 +110,7 @@ export function MarketPage({
           ))}
         </div>
       </div>
-      <div className="market-overview-grid">
+      {!isSearching && <div className="market-overview-grid">
         <section className="market-overview-card market-overview-card-popular">
           <div className="market-overview-heading">
             <h2>
@@ -223,7 +223,7 @@ export function MarketPage({
             </div>
           </section>
         ))}
-      </div>
+      </div>}
       <section
         className="market-results-panel"
         aria-label={t("market.searchLabel")}

@@ -350,7 +350,7 @@ test("alert market search is debounced, limits results to USD, and requires a se
   }
 });
 
-test("Market filters search by asset class, resets pages, and opens a crypto pair with its type", async () => {
+test("Market shows search results below the filters and restores discovery with the selected filter", async () => {
   Object.assign(globalThis, { React: await import("react") });
   await i18n.changeLanguage("en");
   const { MarketPage } = await import("../src/market/MarketPage.tsx");
@@ -381,10 +381,20 @@ test("Market filters search by asset class, resets pages, and opens a crypto pai
     await act(async () => root.render(createElement(MarketPage, { onOpenStock: (symbol, type) => opened.push([symbol, type]) })));
     await pause();
     const searchInput = document.querySelector<HTMLInputElement>(".market-search-bar input")!;
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")!.set!.call(searchInput, "test");
+    const query = (value: string) => act(async () => {
+      Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")!.set!.call(searchInput, value);
       searchInput.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
     });
+    const panel = document.querySelector(".market-results-panel")!;
+    const filters = document.querySelector(".market-filter-row")!;
+    const discoveryCards = () => document.querySelectorAll(".market-overview-card").length;
+    assert.equal(discoveryCards(), 3);
+
+    await query("test");
+    assert.equal(discoveryCards(), 0, "discovery is removed as soon as a query is entered");
+    assert.ok(filters.nextElementSibling === panel, "results are directly after the filters");
+    assert.equal(panel.querySelector("h2")?.textContent, i18n.t("market.searchResults"));
+    assert.equal(panel.querySelector('[role="status"]')?.textContent, i18n.t("marketApi.loading"));
     await pause(520);
     assert.equal(symbols().length, 10);
     await act(async () => document.querySelectorAll<HTMLButtonElement>(".market-page-arrow")[1].click());
@@ -402,6 +412,12 @@ test("Market filters search by asset class, resets pages, and opens a crypto pai
     assert.deepEqual(symbols(), [crypto.symbol]);
     await act(async () => document.querySelector<HTMLButtonElement>(".market-results-table .market-symbol-cell")!.click());
     assert.deepEqual(opened, [[crypto.symbol, crypto.instrumentType]]);
+
+    await query("   ");
+    assert.equal(discoveryCards(), 3, "clearing the query restores all discovery cards");
+    assert.equal(panel.querySelector("h2")?.textContent, i18n.t("market.availableAssets"));
+    assert.equal(document.querySelector('.market-filter-tab[aria-pressed="true"]')?.textContent, "Crypto");
+    assert.deepEqual(symbols(), [crypto.symbol]);
   } finally {
     await act(async () => root.unmount());
     Object.assign(marketDataApi, original);
@@ -486,6 +502,8 @@ test("Market distinguishes empty results, an unavailable API, and the upstream c
         input.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
       });
       await pause(520);
+      assert.equal(document.querySelectorAll(".market-overview-grid").length, 0);
+      assert.ok(document.querySelector(".market-filter-row")?.nextElementSibling === panel);
       if (term === "empty") {
         assert.equal(panel.querySelector(".market-empty-state")?.textContent?.trim(), i18n.t(message));
         assert.equal(panel.querySelectorAll('[role="alert"]').length, 0);
