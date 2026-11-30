@@ -21,6 +21,51 @@ export function matchesAssetFilter(asset: StockSearchResult, filter: MarketAsset
   return filter === "all" || (asset.instrumentType != null && categoryForType[asset.instrumentType] === filter);
 }
 
+function normalizeSearchText(value: string) {
+  return value.trim().replace(/\s+/gu, " ").toUpperCase();
+}
+
+export function parseMarketSearch(value: string) {
+  const term = normalizeSearchText(value);
+  const listing = /^([^\s:]+)\s*:\s*([A-Z0-9][A-Z0-9 ._-]*)$/u.exec(term);
+  // Twelve Data's search expects the bare ticker. Keep the exchange for ranking the returned listings.
+  return listing ? { term: `${listing[1]}:${listing[2]}`, lookup: listing[1] } : { term, lookup: term };
+}
+
+const corporateSuffix = /(?:[, ]+(?:INC|INCORPORATED|CORP|CORPORATION|LTD|LIMITED|PLC)\.?)+$/u;
+const usStockExchanges = new Set(["NASDAQ", "NYSE", "AMEX"]);
+
+function searchRelevance(symbol: string, name: string, query: string, issuer: string) {
+  const ticker = symbol.split(":", 1)[0];
+  if (symbol === query && symbol.includes(":")) return 0;
+  if (ticker === query) return 1;
+  if (name === query) return 2;
+  if (name.replace(corporateSuffix, "") === issuer) return query === issuer ? 2 : 3;
+  if (ticker.startsWith(query) || name.startsWith(query)) return 4;
+  if (symbol.includes(query) || name.includes(query)) return 5;
+  return 6;
+}
+
+export function rankMarketSearchResults(assets: StockSearchResult[], query: string, filter: MarketAssetFilter) {
+  const issuer = query.replace(corporateSuffix, "");
+  const seen = new Set<string>();
+  const ranked = [];
+  for (const asset of assets) {
+    const symbol = normalizeSearchText(asset.symbol);
+    if (seen.has(symbol) || !matchesAssetFilter(asset, filter)) continue;
+    seen.add(symbol);
+
+    const relevance = searchRelevance(symbol, normalizeSearchText(asset.companyName), query, issuer);
+    // For equally exact matches, favor the USD listings on the main US exchanges used in Market.
+    const preferredListing = relevance <= 3 && asset.instrumentType === "Common Stock" && asset.currency === "USD"
+      && usStockExchanges.has(normalizeSearchText(asset.exchange ?? ""));
+    ranked.push({ asset, relevance, preferredListing });
+  }
+  return ranked
+    .sort((left, right) => left.relevance - right.relevance || Number(right.preferredListing) - Number(left.preferredListing))
+    .map(({ asset }) => asset);
+}
+
 export function canWatchSymbol(symbol: string) {
   return symbol.length <= 32 && !symbol.includes("/");
 }
