@@ -283,6 +283,14 @@ Le parcours `/forgot-password` → email → `/reset-password` est disponible en
 
 Google utilise une fenêtre d’authentification et un échange de code côté backend. Les signatures et les claims Google sont vérifiés avant de créer ou retrouver le compte et de délivrer le JWT StockLab habituel. Une première connexion crée aussi le portefeuille personnel ; les connexions suivantes utilisent l’identifiant Google stable. Un compte créé avec Google n’a pas de mot de passe local tant qu’il n’en a pas défini par récupération. Une récupération réussie dissocie Google et invalide les preuves de liaison précédentes, en plus des anciennes sessions ; Google peut être relié à nouveau avec le nouveau mot de passe. Le [guide de configuration Google](docs/google-authentication.md) décrit les credentials, les origines autorisées et les vérifications à effectuer avec un véritable client OAuth. Aucune connexion Google simulée n’est disponible dans l’application.
 
+#### Logos d’actifs
+
+Les vues privées et les fiches d’actifs affichent un badge de symbole généré par
+StockLab. Le catalogue Market charge les logos pris en charge depuis Elbstream
+avec une attribution visible et un badge de secours si l’image échoue. Elbstream
+propose l’auto-hébergement et le cache partagé dans son offre sous licence.
+[Offre et attribution Elbstream](https://elbstream.com/logos)
+
 #### Portfolio API
 
 `GET /api/portfolio` lit le portefeuille de l’utilisateur connecté. Aucun identifiant

@@ -1,4 +1,4 @@
-import { StockLogo, LogoAttribution } from '../market/StockLogo'
+import { StockLogo } from '../market/StockLogo'
 import { Sidebar } from '../components/layout/Sidebar'
 import { TopBar } from '../components/layout/TopBar'
 import { MarketDataProvenance } from '../components/market-data/MarketDataProvenance'
@@ -326,7 +326,6 @@ function AlertsScreen({ authorization }: { authorization: string | null }) {
           </section>
         </div>
       </div>
-      <LogoAttribution />
     </main>
   </div>
 }

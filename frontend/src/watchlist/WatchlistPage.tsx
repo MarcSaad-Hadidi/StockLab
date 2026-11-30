@@ -1,4 +1,4 @@
-import { StockLogo, LogoAttribution } from '../market/StockLogo'
+import { StockLogo } from '../market/StockLogo'
 import { routeFor } from '../navigation/routes'
 import { Sidebar } from '../components/layout/Sidebar'
 import { TopBar } from '../components/layout/TopBar'
@@ -180,7 +180,7 @@ export default function WatchlistPage() {
             <div className="watchlist-footer"><span>{t('watchlist.dataNote')}</span><strong>{ready ? t('watchlist.assetsShown', { shown: filteredItems.length, total: items.length }) : '—'}</strong></div>
           </section>
         </div>
-      <LogoAttribution /></main>
+      </main>
       <div aria-live="polite" className={`toast ${visibleToast ? 'visible' : ''}`}>{visibleToast ? t(visibleToast.key, visibleToast.values) : ''}</div>
     </div>
   )

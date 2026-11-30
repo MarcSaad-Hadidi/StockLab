@@ -85,6 +85,8 @@ test('loads recorded triggers, displays exact prices and filters the persisted r
     assert.equal(page.container.querySelectorAll('.alert-row').length, 1)
     const row = page.container.querySelector('.alert-row')!
     assert.match(row.textContent!, /MSFT.*500\.1234.*Triggered/)
+    assert.equal(row.querySelector('.market-stock-logo-symbol')?.textContent, 'MSFT')
+    assert.equal(row.querySelectorAll('.market-stock-logo img').length, 0)
     assert.equal(row.querySelector('time')?.getAttribute('datetime'), trigger.triggeredAtUtc)
     assert.equal(row.querySelectorAll('.alert-actions button').length, 1)
     await act(async () => { await i18n.changeLanguage('fr') })

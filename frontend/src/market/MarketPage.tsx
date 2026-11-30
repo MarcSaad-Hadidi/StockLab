@@ -4,7 +4,7 @@ import { marketDataApi } from "../api/marketDataClient";
 import type { StockSearchResult } from "../api/marketDataApi";
 import { MarketShell } from "./MarketShell";
 import { MarketIcon } from "./marketIcons";
-import { StockLogo } from "./StockLogo";
+import { LogoAttribution, StockLogo } from "./StockLogo";
 import { assetCategories, canWatchSymbol, loadFeaturedQuotes, loadMarketCatalog, matchesAssetFilter, type MarketAssetFilter } from "./marketData";
 import { money } from "./stockDetailsData";
 import { useMarketRequest } from "./useMarketRequest";
@@ -135,7 +135,7 @@ export function MarketPage({
                   type="button"
                   onClick={() => openAsset(asset)}
                 >
-                  <StockLogo symbol={asset.symbol} instrumentType={asset.instrumentType} />
+                  <StockLogo allowExternalLogo symbol={asset.symbol} instrumentType={asset.instrumentType} />
                   <span className="market-stock-copy">
                     <strong>{asset.symbol}</strong>
                     <small>{item?.failed ? t("marketApi.quoteUnavailable") : asset.companyName}</small>
@@ -197,7 +197,7 @@ export function MarketPage({
                     type="button"
                     onClick={() => onOpenStock(stock.symbol)}
                   >
-                    <StockLogo symbol={stock.symbol} />
+                    <StockLogo allowExternalLogo symbol={stock.symbol} />
                     <span className="market-stock-copy">
                       <strong>{stock.symbol}</strong>
                       <small>{stock.symbol}</small>
@@ -271,7 +271,7 @@ export function MarketPage({
                             type="button"
                             onClick={() => openAsset(stock)}
                           >
-                            <StockLogo symbol={stock.symbol} instrumentType={stock.instrumentType} />
+                            <StockLogo allowExternalLogo symbol={stock.symbol} instrumentType={stock.instrumentType} />
                             <strong>{stock.symbol}</strong>
                           </button>
                         </td>
@@ -347,6 +347,7 @@ export function MarketPage({
           </>
         )}
       </section>
+      <LogoAttribution />
     </MarketShell>
   );
 }

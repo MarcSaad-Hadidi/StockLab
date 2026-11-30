@@ -1,7 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { aiTraderApi, type AiTraderApi } from '../api/aiTraderApi'
-import { LogoAttribution } from '../market/StockLogo'
 import { Sidebar } from '../components/layout/Sidebar'
 import { TopBar } from '../components/layout/TopBar'
 import { getTrendClass, getTrendIcon, getTrendTone, type TrendTone } from '../components/trend/trend'
@@ -82,5 +81,5 @@ export default function AITraderPage({ api = aiTraderApi }: { api?: AiTraderApi 
       <div id="ai-tab-content" role="tabpanel" aria-labelledby={`ai-tab-${activeTab}`}><TabContent data={data} activeTab={activeTab} setActiveTab={changeTab} range={range} setRange={setRange} selectDetail={setSelection} />
         {selection && data.resources.performance.status !== 'unauthorized' && <DetailPanel selection={selection} api={api} close={() => setSelection(null)} selectDetail={setSelection} rejectSession={data.rejectSession} />}</div>
       <p className="simulation-note"><Icon name="activity" size={13} /> {t('aiTrader.simulationNote')}</p>
-    </div><LogoAttribution /></main></div>
+    </div></main></div>
 }

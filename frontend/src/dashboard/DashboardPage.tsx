@@ -1,4 +1,4 @@
-import { StockLogo, LogoAttribution } from '../market/StockLogo'
+import { StockLogo } from '../market/StockLogo'
 import { PersonalPerformanceChart } from '../components/charts/PersonalPerformanceChart'
 import { PortfolioCurrencyNotice } from '../portfolio/PortfolioCurrencyNotice'
 import { usePortfolioDisplay } from '../portfolio/usePortfolioDisplay'
@@ -344,7 +344,7 @@ export function DashboardPage() {
           <DashboardAiSummary />
           <p className="simulation-note"><span><Icon name="activity" size={14} /> {t('aiTrader.simulationNote')}</span></p>
         </div>
-      <LogoAttribution /></main>
+      </main>
     </div>
   )
 }

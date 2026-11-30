@@ -59,6 +59,8 @@ for (const language of ['en', 'fr']) {
     const view = await mount()
     try {
       assert.match(view.card().textContent!, /AAPL/)
+      assert.equal(view.card().querySelector('.market-stock-logo-symbol')?.textContent, 'AAPL')
+      assert.equal(view.card().querySelectorAll('.market-stock-logo img').length, 0)
       assert.match(view.card().textContent!, /Apple Inc\./)
       assert.match(view.card().textContent!, language === 'en' ? /CA\$140\.25/ : /140,25\s+\$CA/)
       assert.match(view.card().textContent!, language === 'en' ? /-2\.50%/ : /-2,50\s*%/)
