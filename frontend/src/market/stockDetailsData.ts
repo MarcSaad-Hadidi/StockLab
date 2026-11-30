@@ -1,5 +1,5 @@
-import type { HistoryQuery, StockHistory } from "../api/marketDataApi.ts";
-import { isCalculatedAmount, isPositiveAmount } from '../api/decimalAmount';
+import type { HistoryQuery, StockHistory, StockQuote } from "../api/marketDataApi.ts";
+import { isCalculatedAmount, isPositiveAmount, isPositiveOperand } from '../api/decimalAmount';
 import { normalizeOperand, tradeProduct } from '../api/decimalMath';
 export const chartRanges = [
   "1D",
@@ -103,7 +103,7 @@ export function money(
   locale: string,
   maximumFractionDigits = 2,
 ) {
-  if (value == null || (typeof value === 'string' ? !isCalculatedAmount(value) : !Number.isFinite(value))) return "—";
+  if (value == null || (typeof value === 'string' ? !isCalculatedAmount(value) && !isPositiveOperand(value) : !Number.isFinite(value))) return "—";
   return new Intl.NumberFormat(locale, {
     ...(currency && /^[A-Z]{3}$/.test(currency)
       ? { style: "currency", currency }
@@ -112,6 +112,10 @@ export function money(
     maximumFractionDigits,
   }).format(value as number);
 }
+export function formatQuotePrice(quote: StockQuote | undefined, locale: string) {
+  return money(quote?.priceDecimal, quote?.currency ?? null, locale, 28);
+}
+
 export function calculateTradeTotal(price: string, quantity: string) {
   const normalizedPrice = normalizeOperand(price, 4);
   const normalizedQuantity = normalizeOperand(quantity, 8);

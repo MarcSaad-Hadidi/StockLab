@@ -88,6 +88,28 @@ public sealed class TwelveDataProviderTests
     }
 
     [Fact]
+    public async Task Unnamed_indices_keep_their_tickers_without_discarding_the_catalog()
+    {
+        using var f = new Fixture("""
+            {"data":[
+                {"symbol":"PB628","name":"","exchange":"SIX","currency":"CHF"},
+                {"symbol":"000001","name":"SSE Composite Index","exchange":"SSE","currency":"CNY"},
+                {"symbol":"PB631","exchange":"SIX","currency":"CHF"}
+            ],"status":"ok"}
+            """);
+
+        var results = await f.Provider.BrowseAssetsAsync(MarketAssetCategory.Indices);
+
+        Assert.Equal(
+            [
+                new StockSearchResult("PB628:SIX", "PB628", "SIX", "CHF", "Index"),
+                new StockSearchResult("000001:SSE", "SSE Composite Index", "SSE", "CNY", "Index"),
+                new StockSearchResult("PB631:SIX", "PB631", "SIX", "CHF", "Index")
+            ],
+            results);
+    }
+
+    [Fact]
     public async Task Crypto_quote_and_history_use_the_pair_currency_when_the_provider_omits_currency()
     {
         using var quote = new Fixture("""

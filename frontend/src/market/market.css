@@ -762,6 +762,21 @@ input:focus-visible {
   text-align: right;
 }
 
+.market-results-table .market-table-quote {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.market-table-quote .market-table-change {
+  margin-inline-start: 4px;
+}
+
+.market-table-quote > .market-data-provenance {
+  width: auto;
+  justify-content: flex-end;
+  text-align: right;
+}
+
 .market-symbol-cell,
 .market-company-cell {
   display: inline-flex;
