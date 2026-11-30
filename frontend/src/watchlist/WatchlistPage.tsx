@@ -1,4 +1,5 @@
 import { StockLogo } from '../market/StockLogo'
+import { CurrencyText } from '../components/CurrencyText'
 import { routeFor } from '../navigation/routes'
 import { Sidebar } from '../components/layout/Sidebar'
 import { TopBar } from '../components/layout/TopBar'
@@ -77,11 +78,11 @@ function WatchlistRow({ item, removing, onDetails, onRemove }: { item: Watchlist
       <div className="watchlist-company"><span>{item.name}</span><small>{item.exchange}</small></div>
       <div className="watchlist-cell watchlist-price">
         <span className="cell-label">{t('watchlist.currentPrice')}</span>
-        <strong>{item.currency ? formatCurrency(item.price, undefined, 2, item.currency) : '—'}</strong>
+        <strong><CurrencyText value={item.currency ? formatCurrency(item.price, undefined, 2, item.currency) : '—'} /></strong>
       </div>
       <div className={`watchlist-cell watchlist-change ${item.tone}`}>
         <span className="cell-label">{t('common.today')}</span>
-        <strong>{item.currency ? formatSignedCurrency(item.change, undefined, 2, item.currency) : '—'}</strong>
+        <strong><CurrencyText value={item.currency ? formatSignedCurrency(item.change, undefined, 2, item.currency) : '—'} /></strong>
         <small>{formatSignedPercent(item.changePercent)}</small>
       </div>
       <div className="watchlist-trend"><span className="cell-label">{t('watchlist.chart7d')}</span><span title={t('businessData.unavailable')}>—</span></div>

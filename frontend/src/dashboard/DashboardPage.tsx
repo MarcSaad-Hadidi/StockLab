@@ -1,5 +1,6 @@
 import { StockLogo } from '../market/StockLogo'
 import { PersonalPerformanceChart } from '../components/charts/PersonalPerformanceChart'
+import { CurrencyText } from '../components/CurrencyText'
 import { PortfolioCurrencyNotice } from '../portfolio/PortfolioCurrencyNotice'
 import { usePortfolioDisplay } from '../portfolio/usePortfolioDisplay'
 import { Sidebar } from '../components/layout/Sidebar'
@@ -96,7 +97,9 @@ function MetricCard({ metric, currency }: { metric: Metric; currency: string }) 
     <article className="metric-card">
       <div className={`metric-icon metric-icon-${metric.tone}`}><Icon name={metric.icon} size={20} /></div>
       <p>{t(metric.label)}</p>
-      <strong>{metric.label === 'dashboard.metrics.return' ? formatPercent(typeof metric.value === "number" ? metric.value : null, i18n.language) : formatCurrency(display.amount(metric.value), i18n.language, 2, display.currency)}</strong>
+      <strong>{metric.label === 'dashboard.metrics.return'
+        ? formatPercent(typeof metric.value === 'number' ? metric.value : null, i18n.language)
+        : <CurrencyText value={formatCurrency(display.amount(metric.value), i18n.language, 2, display.currency)} />}</strong>
       <span className={`metric-change ${getTrendClass(trendTone)}`}>{trendIcon && <Icon name={trendIcon} size={13} />} {formatSignedPercent(metric.change)} <em>{t(metric.detail)}</em></span>
     </article>
   )
@@ -128,7 +131,7 @@ function WatchlistRow({ item }: { item: WatchlistItem }) {
     <li className="watchlist-row">
       <StockMark size="small" symbol={item.symbol} />
       <div className="watchlist-name"><strong>{item.symbol}</strong><small>{item.name}</small></div>
-      <div className="watchlist-price"><strong>{item.currency ? formatCurrency(item.price, undefined, 2, item.currency) : '—'}</strong><span className={item.tone}>{formatSignedPercent(item.changePercent)}</span></div>
+      <div className="watchlist-price"><strong><CurrencyText value={item.currency ? formatCurrency(item.price, undefined, 2, item.currency) : '—'} /></strong><span className={item.tone}>{formatSignedPercent(item.changePercent)}</span></div>
       <a aria-label={t('dashboard.openDetails', { symbol: item.symbol })} className="icon-button row-more" href={`${routeFor('market')}?symbol=${encodeURIComponent(item.symbol)}`}><Icon name="more" size={18} /></a>
       {item.provenance && <MarketDataProvenance {...item.provenance} compact />}
     </li>
@@ -148,7 +151,7 @@ function TransactionRow({ transaction, currency }: { transaction: Transaction; c
       <StockMark size="small" symbol={transaction.symbol} />
       <div className="transaction-name"><strong>{transaction.symbol}</strong><small>{transaction.company ?? t('transactions.companyNameUnavailable')}</small></div>
       <div className={`transaction-type ${transaction.type.toLowerCase()}`}><span className="transaction-dot" />{t(`common.${transaction.type.toLowerCase()}`)}</div>
-      <div className="transaction-amount"><strong>{formatTradeAmount(display.amount(transaction.amount), i18n.language, 2, display.currency)}</strong><small>{t('dashboard.shares', { replace: { count: formatQuantity(transaction.shares, i18n.language) } })}</small></div>
+      <div className="transaction-amount"><strong><CurrencyText value={formatTradeAmount(display.amount(transaction.amount), i18n.language, 2, display.currency)} /></strong><small>{t('dashboard.shares', { replace: { count: formatQuantity(transaction.shares, i18n.language) } })}</small></div>
       <small className="transaction-time">{transaction.executedAtUtc ? localizedTime : transaction.timeKey ? t(transaction.timeKey, { time: localizedTime }) : localizedTime}</small>
     </li>
   )
