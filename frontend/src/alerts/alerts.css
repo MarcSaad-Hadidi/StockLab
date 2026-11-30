@@ -9,7 +9,7 @@
 }
 
 * { box-sizing: border-box; }
-body { margin: 0; min-width: 320px; min-height: 100vh; background: var(--sl-dark-page, #f6f8fc); }
+body { margin: 0; min-height: 100vh; background: var(--sl-dark-page, #f6f8fc); }
 button, input, select { font: inherit; }
 button { cursor: pointer; }
 button:focus-visible, input:focus-visible, select:focus-visible { outline: 3px solid rgba(47, 123, 240, .25); outline-offset: 2px; }

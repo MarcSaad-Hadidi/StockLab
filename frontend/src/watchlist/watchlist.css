@@ -10,7 +10,7 @@
 
 * { box-sizing: border-box; }
 
-body { margin: 0; min-width: 320px; background: var(--sl-dark-page, #f6f8fc); }
+body { margin: 0; background: var(--sl-dark-page, #f6f8fc); }
 button, input, select { font: inherit; }
 button { cursor: pointer; }
 button:focus-visible, input:focus-visible, select:focus-visible { outline: 3px solid rgba(47, 123, 240, .25); outline-offset: 2px; }
@@ -380,6 +380,7 @@ h1 span { margin-left: 2px; color: var(--sl-dark-red, #e4a857); font-size: .75em
   .watchlist-row { grid-template-columns: minmax(90px, 1fr) minmax(0, 1.5fr); }
   .watchlist-price { flex-wrap: wrap; }
   .watchlist-price .cell-label { flex-basis: 100%; text-align: right; }
+  .watchlist-price strong, .watchlist-change strong { min-width: 0; max-width: 100%; white-space: normal; }
   .watchlist-company { grid-column: 1 / -1; }
   .watchlist-change { grid-column: 1 / -1; grid-row: 3; justify-content: flex-start; }
   .watchlist-trend { grid-row: 4; }

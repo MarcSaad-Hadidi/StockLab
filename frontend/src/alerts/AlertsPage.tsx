@@ -1,4 +1,5 @@
 import { StockLogo } from '../market/StockLogo'
+import { CurrencyText } from '../components/CurrencyText'
 import { Sidebar } from '../components/layout/Sidebar'
 import { TopBar } from '../components/layout/TopBar'
 import { MarketDataProvenance } from '../components/market-data/MarketDataProvenance'
@@ -124,11 +125,11 @@ function AlertRow({ alert, locked, onEdit, onToggle, onDelete }: {
   return <article className="alert-row">
     <div className="alert-asset"><StockMark symbol={alert.symbol} /><span><strong>{alert.symbol}</strong><small>{alert.currency}</small></span></div>
     <div className="alert-cell"><span className="cell-label">{t('common.condition')}</span><ConditionBadge condition={alert.condition} /></div>
-    <div className="alert-cell alert-number"><span className="cell-label">{t('common.targetPrice')}</span><strong>{formatCurrency(alert.targetPrice, i18n.language, 2, alert.currency)}</strong></div>
+    <div className="alert-cell alert-number"><span className="cell-label">{t('common.targetPrice')}</span><strong><CurrencyText value={formatCurrency(alert.targetPrice, i18n.language, 2, alert.currency)} /></strong></div>
     <div className="alert-cell alert-number">
       <span className="cell-label">{t('alerts.columns.triggeredPrice')}</span>
       <div className="alert-trigger-details">
-        <strong>{formatCurrency(alert.triggeredPrice, i18n.language, 2, alert.currency)}</strong>
+        <strong><CurrencyText value={formatCurrency(alert.triggeredPrice, i18n.language, 2, alert.currency)} /></strong>
         {alert.triggeredAtUtc && <time className="alert-triggered-at" dateTime={alert.triggeredAtUtc}>
           {new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(alert.triggeredAtUtc))}
         </time>}

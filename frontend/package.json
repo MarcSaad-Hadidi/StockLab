@@ -9,6 +9,7 @@
     "build:dashboard": "tsc -b && vite build --config vite.dashboard.config.ts",
     "lint": "eslint .",
     "test": "node --import tsx --test --test-concurrency=1 tests/*.test.ts",
+    "test:layout": "node --import tsx --test tests/browser/mobileLayout.test.ts",
     "preview": "vite preview"
   },
   "dependencies": {
@@ -32,6 +33,7 @@
     "eslint-plugin-react-refresh": "^0.5.4",
     "globals": "^17.11.0",
     "jsdom": "^29.1.1",
+    "playwright": "1.65.1",
     "tsx": "^4.23.13",
     "typescript": "~6.0.2",
     "typescript-eslint": "^8.67.0",

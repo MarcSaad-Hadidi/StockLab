@@ -205,6 +205,14 @@ L’ancien build Dashboard reste disponible si nécessaire :
     npm --prefix frontend run build:dashboard
     npm --prefix frontend run preview -- --config vite.dashboard.config.ts --host 127.0.0.1
 
+Les tests de mise en page mobile démarrent leur propre serveur Vite et utilisent
+des réponses API de test. Ils vérifient les cinq vues à 320 et 390 px avec une
+barre de défilement verticale, en français et en anglais, dans les deux thèmes.
+
+    cd frontend
+    npx playwright install chromium
+    npm run test:layout
+
 ### API backend
 
 **Avant le démarrage**, configurez les secrets locaux avec vos propres valeurs. Les placeholders suivants doivent être remplacés et ne constituent pas une configuration utilisable :

@@ -1,5 +1,6 @@
 import { StockLogo } from '../market/StockLogo'
 import { PersonalPerformanceChart } from '../components/charts/PersonalPerformanceChart'
+import { CurrencyText } from '../components/CurrencyText'
 import { PortfolioCurrencyNotice } from './PortfolioCurrencyNotice'
 import { usePortfolioDisplay } from './usePortfolioDisplay'
 import { Sidebar } from '../components/layout/Sidebar'
@@ -41,7 +42,7 @@ function Icon({ name }: { name: IconName }) {
 }
 
 function MetricCard({ label, value, detail, tone = 'neutral' }: { label: string; value: string; detail?: string; tone?: 'neutral' | 'positive' | 'negative' }) {
-  return <article className={`metric-card ${tone}`}><p>{label}</p><strong>{value}</strong>{detail && <span>{detail}</span>}</article>
+  return <article className={`metric-card ${tone}`}><p>{label}</p><strong><CurrencyText value={value} /></strong>{detail && <span><CurrencyText value={detail} /></span>}</article>
 }
 
 function toneFor(value: number | string | null | undefined): 'neutral' | 'positive' | 'negative' {
@@ -62,7 +63,8 @@ function AllocationPanel({ cashBalance, totalValue, currency }: { cashBalance: s
   const background = amountSign(totalValue) > 0
     ? `conic-gradient(#4d6ff5 0 ${investedPercent}%, #ff9a63 ${investedPercent}% 100%)`
     : '#e2e8f0'
-  return <section className="panel allocation-panel"><div className="panel-header"><h2>{t('portfolio.assetAllocation')}</h2></div><div className="allocation-body"><div className="donut" style={{ background }}><div><strong>{formatCompactCurrency(display.amount(totalValue), i18n.language, 2, display.currency)}</strong><span>{t('common.totalValue')}</span></div></div><ul className="allocation-legend"><li><i className="us-stocks" /><span>{t('portfolio.investedCapital')}</span><strong>{formatPercent(investedPercent, i18n.language, 1)}</strong></li><li><i className="cash" /><span>{t('portfolio.cash')}</span><strong>{formatPercent(cashPercent, i18n.language, 1)}</strong></li></ul></div><p className="allocation-caption">{formatCurrency(display.amount(cashBalance), i18n.language, 2, display.currency)} {t('portfolio.availableCash').toLowerCase()}</p></section>
+  const fullTotal = formatCurrency(display.amount(totalValue), i18n.language, 2, display.currency)
+  return <section className="panel allocation-panel"><div className="panel-header"><h2>{t('portfolio.assetAllocation')}</h2></div><div className="allocation-body"><div className="donut" style={{ background }}><div><strong title={fullTotal}>{formatCompactCurrency(display.amount(totalValue), i18n.language, 2, display.currency)}</strong><span>{t('common.totalValue')}</span></div></div><ul className="allocation-legend"><li><i className="us-stocks" /><span>{t('portfolio.investedCapital')}</span><strong>{formatPercent(investedPercent, i18n.language, 1)}</strong></li><li><i className="cash" /><span>{t('portfolio.cash')}</span><strong>{formatPercent(cashPercent, i18n.language, 1)}</strong></li></ul></div><p className="allocation-caption"><CurrencyText value={formatCurrency(display.amount(cashBalance), i18n.language, 2, display.currency)} /> {t('portfolio.availableCash').toLowerCase()}</p></section>
 }
 
 function SymbolBadge({ position }: { position: PortfolioPosition }) { return <StockLogo symbol={position.symbol} /> }
