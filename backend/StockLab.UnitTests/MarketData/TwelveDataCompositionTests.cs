@@ -146,12 +146,67 @@ public sealed class TwelveDataCompositionTests
         Assert.Single(handler.Requests);
     }
 
+    [Fact]
+    public async Task Latest_day_keeps_the_latest_observed_session_when_the_requested_day_is_closed()
+    {
+        using var handler = new Handler { Respond = (_, _) => Task.FromResult(Response("""
+            {"meta":{"symbol":"AAPL","currency":"USD","interval":"1min"},"values":[
+                {"datetime":"2026-12-04 20:59:00","open":"10","high":"11","low":"9","close":"11"},
+                {"datetime":"2026-12-04 14:30:00","open":"10","high":"11","low":"9","close":"10"},
+                {"datetime":"2026-12-03 20:59:00","open":"10","high":"11","low":"9","close":"9"}
+            ]}
+            """)) };
+        using var app = Application(handler, "TwelveData");
+        using var client = app.CreateClient(new() { BaseAddress = new("https://localhost") });
+        const string path = "/api/stocks/AAPL%3ANASDAQ/history?from=2026-12-05T02:00:00Z&to=2026-12-06T02:00:00Z&interval=Minute";
+        using var latestResponse = await client.GetAsync(path + "&latest=true");
+        Assert.Equal(HttpStatusCode.OK, latestResponse.StatusCode);
+        using var latest = JsonDocument.Parse(await latestResponse.Content.ReadAsStringAsync());
+        Assert.Equal("AAPL:NASDAQ", latest.RootElement.GetProperty("symbol").GetString());
+        Assert.Equal(new[] { 10m, 11m }, latest.RootElement.GetProperty("bars").EnumerateArray()
+            .Select(bar => bar.GetProperty("close").GetDecimal()));
+
+        using var fixedResponse = await client.GetAsync(path);
+        using var fixedRange = JsonDocument.Parse(await fixedResponse.Content.ReadAsStringAsync());
+        Assert.Empty(fixedRange.RootElement.GetProperty("bars").EnumerateArray());
+        using var cached = await client.GetAsync(path + "&latest=true");
+        Assert.Equal(await latestResponse.Content.ReadAsStringAsync(), await cached.Content.ReadAsStringAsync());
+        Assert.Equal(2, handler.Requests.Count);
+        var upstream = Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(handler.Requests[0].Uri.Query);
+        Assert.Equal("AAPL:NASDAQ", upstream["symbol"].ToString());
+        Assert.Equal("1min", upstream["interval"].ToString());
+        Assert.Equal("2026-11-29T02:00:00", upstream["start_date"].ToString());
+        Assert.Equal("2026-12-06T01:59:59", upstream["end_date"].ToString());
+        Assert.Equal("1440", upstream["outputsize"].ToString());
+        Assert.Equal("desc", upstream["order"].ToString());
+        Assert.Equal("UTC", upstream["timezone"].ToString());
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.BadRequest)]
+    [InlineData(HttpStatusCode.OK)]
+    public async Task Provider_no_data_for_these_dates_is_distinct_from_an_upstream_failure(HttpStatusCode status)
+    {
+        using var handler = new Handler { Respond = (_, _) => Task.FromResult(Response("""
+            {"status":"error","code":400,"message":"No data is available on the specified dates. Try setting different start/end dates."}
+            """, status)) };
+        using var app = Application(handler, "TwelveData");
+        using var client = app.CreateClient(new() { BaseAddress = new("https://localhost") });
+        using var response = await client.GetAsync("/api/stocks/AAPL/history?from=2026-11-26&to=2026-11-27&interval=Day");
+        Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+        using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        Assert.Equal("market_data_history_unavailable", json.RootElement.GetProperty("error").GetString());
+        Assert.Single(handler.Requests);
+    }
+
     [Theory]
     [InlineData("from=2026-08-24&to=2026-08-29&interval=Minute")]
     [InlineData("from=2026-08-24T13:30:00Z&to=2026-08-29T13:30:00Z&interval=Day")]
     [InlineData("from=2026-08-24&to=2026-08-24&interval=Day")]
     [InlineData("from=2026-08-29&to=2026-08-24&interval=Day")]
     [InlineData("from=2026-08-24&from=2026-08-25&to=2026-08-29&interval=Day")]
+    [InlineData("from=2026-08-24&to=2026-08-29&interval=Day&latest=true")]
+    [InlineData("from=2026-08-24T13:30:00Z&to=2026-08-24T15:30:00Z&interval=Minute&latest=true")]
     public async Task Actual_history_api_rejects_incompatible_or_repeated_bounds_without_network(string query)
     {
         using var handler = new Handler();

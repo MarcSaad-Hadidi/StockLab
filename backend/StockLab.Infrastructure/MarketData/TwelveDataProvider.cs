@@ -15,6 +15,7 @@ public sealed class TwelveDataProvider(
     ILogger<TwelveDataProvider> logger) : IMarketDataProvider
 {
     public const string ClientName = "TwelveData";
+    private const int MinutesPerDay = 24 * 60;
 
     public Task<StockQuote?> GetQuoteAsync(string symbol, CancellationToken cancellationToken = default)
     {
@@ -92,12 +93,20 @@ public sealed class TwelveDataProvider(
         };
         string from, to;
         long maximum;
+        DateTimeOffset? lookbackStart = null;
         if (request.Range is IntradayHistoryRange r)
         {
             var unit = request.Interval == StockHistoryInterval.Minute ? TimeSpan.TicksPerMinute : TimeSpan.TicksPerHour;
             maximum = (r.ToUtc - r.FromUtc).Ticks / unit + 2; // Include rounded lower and inclusive upper endpoint.
-            from = r.FromUtc.ToString("yyyy-MM-dd'T'HH:mm:ss", CultureInfo.InvariantCulture);
-            to = r.ToUtc.ToString("yyyy-MM-dd'T'HH:mm:ss", CultureInfo.InvariantCulture);
+            if (request.Latest)
+            {
+                // Look across closures in one call. The provider returns only the newest minute bars.
+                var lookback = TimeSpan.FromDays(7);
+                lookbackStart = r.ToUtc - DateTimeOffset.MinValue >= lookback ? r.ToUtc - lookback : DateTimeOffset.MinValue;
+            }
+            from = (lookbackStart ?? r.FromUtc).ToString("yyyy-MM-dd'T'HH:mm:ss", CultureInfo.InvariantCulture);
+            // Twelve Data includes its end boundary; the API's upper bound is exclusive.
+            to = (request.Latest ? r.ToUtc.AddTicks(-1) : r.ToUtc).ToString("yyyy-MM-dd'T'HH:mm:ss", CultureInfo.InvariantCulture);
         }
         else
         {
@@ -108,14 +117,18 @@ public sealed class TwelveDataProvider(
             to = rDate.ToDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
         }
         if (maximum > 5000) throw new MarketDataProviderException(MarketDataProviderFailure.RangeTooLarge);
-        var uri = $"time_series?symbol={Escape(symbol)}&interval={interval}&start_date={Escape(from)}&end_date={Escape(to)}&adjust=none&order=asc";
+        var order = request.Latest ? "desc" : "asc";
+        var uri = $"time_series?symbol={Escape(symbol)}&interval={interval}&start_date={Escape(from)}&end_date={Escape(to)}&adjust=none&order={order}";
         if (request.Range is IntradayHistoryRange) uri += "&timezone=UTC";
+        if (request.Latest) uri += $"&outputsize={MinutesPerDay}";
         return ExecuteAsync<StockHistory>("History", uri, root =>
         {
             var meta = root.GetProperty("meta");
             if (Required(meta, "interval") != interval) throw new FormatException();
             var values = root.GetProperty("values");
-            if (values.GetArrayLength() >= 5000) throw new MarketDataProviderException(MarketDataProviderFailure.RangeTooLarge);
+            var valueCount = values.GetArrayLength();
+            if (request.Latest && valueCount > MinutesPerDay) throw new FormatException();
+            if (valueCount >= 5000) throw new MarketDataProviderException(MarketDataProviderFailure.RangeTooLarge);
             var bars = new List<StockHistoryBar>();
             foreach (var item in values.EnumerateArray())
             {
@@ -129,7 +142,7 @@ public sealed class TwelveDataProvider(
                     var instant = DateTimeOffset.ParseExact(date, "yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture,
                         DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal);
                     var bar = new StockHistoryBar(instant, open, high, low, close, volume);
-                    if (instant >= bounds.FromUtc && instant < bounds.ToUtc) bars.Add(bar);
+                    if (instant >= (lookbackStart ?? bounds.FromUtc) && instant < bounds.ToUtc) bars.Add(bar);
                 }
                 else
                 {
@@ -143,6 +156,11 @@ public sealed class TwelveDataProvider(
             var unique = bars.Distinct().ToArray();
             if (unique.GroupBy(b => (b.OpenTimeUtc, b.PeriodDate)).Any(group => group.Count() > 1))
                 throw new FormatException();
+            if (request.Latest && unique.Length > 0)
+            {
+                var newest = unique.Max(bar => bar.OpenTimeUtc)!.Value;
+                unique = unique.Where(bar => newest - bar.OpenTimeUtc!.Value < TimeSpan.FromDays(1)).ToArray();
+            }
             return new StockHistory(Canonical(meta, symbol), Currency(meta, symbol) ?? throw new FormatException(), request.Interval,
                 Array.AsReadOnly(unique.OrderBy(b => b.OpenTimeUtc).ThenBy(b => b.PeriodDate).ToArray()));
         }, cancellationToken);
@@ -176,6 +194,9 @@ public sealed class TwelveDataProvider(
                 var code = response.IsSuccessStatusCode && errorBody && root.TryGetProperty("code", out var c) && c.ValueKind == JsonValueKind.Number && c.TryGetInt32(out var n) ? n : status.Value;
                 // A bare HTTP 404 or ambiguous no-data response does not establish an unknown instrument.
                 var message = errorBody ? OptionalText(root, "message") : null;
+                if (operation == "History" && code == 400
+                    && message?.StartsWith("No data is available on the specified dates", StringComparison.OrdinalIgnoreCase) == true)
+                    throw new MarketDataProviderException(MarketDataProviderFailure.HistoryUnavailable);
                 if (code is 400 or 404 && message is not null
                     && (message.Contains("symbol", StringComparison.OrdinalIgnoreCase) || message.Contains("instrument", StringComparison.OrdinalIgnoreCase))
                     && (message.Contains("not found", StringComparison.OrdinalIgnoreCase) || message.Contains("does not exist", StringComparison.OrdinalIgnoreCase)))
@@ -197,7 +218,8 @@ public sealed class TwelveDataProvider(
 
         MarketDataProviderException Failure(MarketDataProviderFailure category)
         {
-            logger.LogWarning("TwelveData operation {Operation} failed: {Category}; HTTP status {Status}.", operation, category, status);
+            if (category != MarketDataProviderFailure.HistoryUnavailable)
+                logger.LogWarning("TwelveData operation {Operation} failed: {Category}; HTTP status {Status}.", operation, category, status);
             return new MarketDataProviderException(category);
         }
     }

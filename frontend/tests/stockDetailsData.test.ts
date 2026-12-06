@@ -184,6 +184,8 @@ test("all nine ranges send distinct bounded queries and symbols never share hist
     assert.equal(parsed.searchParams.get("interval"), interval);
     assert.equal(parsed.searchParams.get("from"), from);
     assert.equal(parsed.searchParams.get("to"), to);
+    assert.equal(parsed.searchParams.get("latest"), range === "1D" ? "true" : null);
+    assert.equal(parsed.searchParams.get("latest"), range === "1D" ? "true" : null);
   }
   assert.equal(new Set(requests).size, 9);
   await api.history("TSLA", historyQuery("1M", now)!, signal);

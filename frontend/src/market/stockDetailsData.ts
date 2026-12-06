@@ -27,11 +27,16 @@ export function historyQuery(
   const to = new Date(now);
   const from = new Date(now);
   if (range === "1D" || range === "5D") {
+    if (range === "1D") {
+      to.setUTCSeconds(0, 0);
+      from.setTime(to.getTime());
+    }
     from.setUTCDate(from.getUTCDate() - (range === "1D" ? 1 : 5));
     return {
       from: from.toISOString(),
       to: to.toISOString(),
       interval: range === "1D" ? "Minute" : "Hour",
+      ...(range === "1D" ? { latest: true } : {}),
     };
   }
   // Calendar boundaries are date strings, never synthetic bar timestamps.
