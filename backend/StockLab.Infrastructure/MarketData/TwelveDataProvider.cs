@@ -68,8 +68,12 @@ public sealed class TwelveDataProvider(
             var ticker = Required(item, "symbol").Trim().ToUpperInvariant();
             var canonical = string.IsNullOrEmpty(exchange) ? ticker : $"{ticker}:{exchange.ToUpperInvariant()}";
             if (symbols.Add(canonical))
-                results.Add(new StockSearchResult(canonical, Required(item, nameField),
+            {
+                // The index directory includes entries with an empty name but a usable ticker.
+                var name = catalogType == "Index" ? OptionalText(item, nameField) : Required(item, nameField);
+                results.Add(new StockSearchResult(canonical, string.IsNullOrWhiteSpace(name) ? ticker : name,
                     string.IsNullOrEmpty(exchange) ? null : exchange, Currency(item, ticker), type));
+            }
         }
         return results.AsReadOnly();
     }

@@ -1218,7 +1218,7 @@
     "searchHint": "Saisissez un symbole ou un nom de société.",
     "exchange": "Bourse",
     "currency": "Devise",
-    "priceOnDetails": "Ouvrez les détails pour charger le cours.",
+    "quotes": "Cotations",
     "latestQuote": "Dernier cours disponible",
     "notAvailable": "Pas encore disponible",
     "aiUnavailable": "L’analyse IA est indisponible pour le moment.",

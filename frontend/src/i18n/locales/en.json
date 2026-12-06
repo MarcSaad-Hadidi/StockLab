@@ -1218,7 +1218,7 @@
     "searchHint": "Enter a ticker or company name to search.",
     "exchange": "Exchange",
     "currency": "Currency",
-    "priceOnDetails": "Open asset details to load its price.",
+    "quotes": "Quotes",
     "latestQuote": "Latest available quote",
     "notAvailable": "Not available yet",
     "aiUnavailable": "AI analysis is not available yet.",

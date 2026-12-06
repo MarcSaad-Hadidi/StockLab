@@ -9,6 +9,7 @@ import { createElement, act, StrictMode } from "react";
 import { useMarketRequest } from "../src/market/useMarketRequest.ts";
 import { createMarketDataApi } from "../src/api/marketDataApi.ts";
 import type { AlertTerms } from "../src/alerts/alertsData.ts";
+import type { StockQuote } from "../src/api/marketDataApi.ts";
 const dom = new JSDOM('<!doctype html><div id="root"></div>');
 Object.assign(globalThis, {
   window: dom.window,
@@ -33,6 +34,12 @@ const pause = (ms = 20) =>
   act(async () => {
     await new Promise((resolve) => setTimeout(resolve, ms));
   });
+function marketQuote(symbol: string): StockQuote {
+  return { symbol, name: symbol, exchange: "NASDAQ", currency: "USD", price: 123.45, priceDecimal: '123.45',
+    change: -0.5, changePercent: -0.4, volume: null, asOfUtc: "2026-09-04T20:00:00Z", source: 'Mock',
+    open: null, high: null, low: null, previousClose: null, averageVolume: null,
+    isMarketOpen: false, fiftyTwoWeek: null };
+}
 function Probe({
   query,
   load,
@@ -365,7 +372,14 @@ test("Market shows search results below the filters and restores discovery with 
   const fixtures = { stocks, etfs: [etf], indices: [index], crypto: [crypto] };
   marketDataApi.browse = async category => fixtures[category];
   marketDataApi.search = async () => [...stocks, etf, crypto, indexedSearchResult];
-  marketDataApi.quote = async () => { throw new Error("No quote in this fixture"); };
+  const requests: string[] = [];
+  marketDataApi.quote = async symbol => {
+    requests.push(symbol);
+    const quote = marketQuote(symbol);
+    if (symbol === crypto.symbol) return { ...quote, price: 0.00000019, priceDecimal: '0.00000019' };
+    if (symbol === index.symbol) return { ...quote, currency: 'CNY' };
+    return quote;
+  };
   marketDataApi.movers = async () => ({ lastUpdated: null, gainers: [], losers: [], mostActive: [] });
   const opened: Array<[string, string | null | undefined]> = [];
   const root = createRoot(document.getElementById("root")!);
@@ -389,6 +403,10 @@ test("Market shows search results below the filters and restores discovery with 
     const filters = document.querySelector(".market-filter-row")!;
     const discoveryCards = () => document.querySelectorAll(".market-overview-card").length;
     assert.equal(discoveryCards(), 3);
+    await pause();
+    assert.equal(requests.length, 10, "featured and catalogue rows share the same quotes");
+    assert.deepEqual(new Set(requests), new Set(symbols()), "the catalogue only requests the current page");
+    requests.length = 0;
 
     await query("test");
     assert.equal(discoveryCards(), 0, "discovery is removed as soon as a query is entered");
@@ -397,8 +415,18 @@ test("Market shows search results below the filters and restores discovery with 
     assert.equal(panel.querySelector('[role="status"]')?.textContent, i18n.t("marketApi.loading"));
     await pause(520);
     assert.equal(symbols().length, 10);
+    await pause();
+    assert.deepEqual(new Set(requests), new Set(symbols()), "search quotes only the current result page");
+    requests.length = 0;
     await act(async () => document.querySelectorAll<HTMLButtonElement>(".market-page-arrow")[1].click());
     assert.deepEqual(symbols(), ["STOCK11", etf.symbol, crypto.symbol, indexedSearchResult.symbol, index.symbol]);
+    await pause();
+    assert.deepEqual(new Set(requests), new Set(symbols()));
+    const table = panel.querySelector(".market-results-table")!;
+    assert.match(table.textContent!, /\$0\.00000019/);
+    assert.match(table.textContent!, /-0\.40%/);
+    const indexRow = [...table.querySelectorAll("tbody tr")].find(row => row.querySelector("strong")?.textContent === index.symbol)!;
+    assert.equal(indexRow.children[3].textContent, 'CNY', "the quote supplies the currency actually used");
 
     await filter("Stocks");
     assert.deepEqual(symbols(), stocks.slice(0, 10).map(stock => stock.symbol));
@@ -527,17 +555,16 @@ for (const mode of ["partial", "total"] as const) {
     const { MarketDataError } = await import("../src/api/marketDataApi.ts");
     const original = { browse: marketDataApi.browse, quote: marketDataApi.quote, logo: marketDataApi.logo, movers: marketDataApi.movers };
     let recovered = false;
+    const requests: string[] = [];
     marketDataApi.browse = async category => category === "stocks"
       ? ["AAPL", "MSFT", "NVDA", "AMZN", "GOOGL"].map(symbol => ({
           symbol, companyName: symbol, exchange: "NASDAQ", currency: "USD", instrumentType: "Common Stock",
         }))
       : [];
     marketDataApi.quote = async symbol => {
-      if (!recovered && (mode === "total" || symbol === "NVDA")) throw new MarketDataError(503);
-      return { symbol, name: "Real " + symbol, exchange: "NASDAQ", currency: "USD", price: 123.45, priceDecimal: '123.45',
-        change: null, changePercent: null, volume: null, asOfUtc: "2026-09-04T20:00:00Z", source: 'Mock',
-        open: null, high: null, low: null, previousClose: null, averageVolume: null,
-        isMarketOpen: false, fiftyTwoWeek: null };
+      requests.push(symbol);
+      if (!recovered && (mode === "total" || symbol === "NVDA")) throw new MarketDataError(503, mode === "partial");
+      return marketQuote(symbol);
     };
     marketDataApi.logo = async symbol => ({ symbol, pngUrl: null, svgUrl: null });
     marketDataApi.movers = async () => { throw new MarketDataError(503); };
@@ -546,24 +573,28 @@ for (const mode of ["partial", "total"] as const) {
       await act(async () => root.render(createElement(MarketPage, { onOpenStock() {} })));
       await pause();
       const popular = document.querySelector(".market-overview-card-popular")!;
+      const results = document.querySelector(".market-results-panel")!;
       assert.equal(popular.querySelector(".market-stock-logo img")?.getAttribute("src"), "https://api.elbstream.com/logos/symbol/AAPL");
       assert.equal(document.querySelector(".stock-logo-attribution a")?.getAttribute("href"), "https://elbstream.com");
       assert.equal(document.querySelectorAll('.market-overview-card-positive .market-overview-row, .market-overview-card-negative .market-overview-row').length, 0, 'Unavailable rankings never fall back to popular quotes');
-      assert.ok(popular.querySelector('[role="alert"]'));
+      assert.ok(results.querySelector('[role="alert"]'));
       assert.equal(popular.querySelectorAll(".market-stock-quote strong").length, 5);
       assert.doesNotMatch(popular.textContent!, /191.45|415.60|892.72/);
       if (mode === "partial") {
+        assert.ok(results.querySelector('[role="alert"]')?.textContent?.includes(i18n.t("marketApi.providerRateLimited")));
         assert.match(popular.textContent!, /123.45/);
         const failed = Array.from(popular.querySelectorAll(".market-overview-row")).find(row => row.textContent?.includes("NVDA"))!;
         assert.match(failed.textContent!, /unavailable/i);
         assert.doesNotMatch(failed.textContent!, /123.45/);
       } else assert.doesNotMatch(popular.textContent!, /123\.45/);
       recovered = true;
-      const retry = popular.querySelector('[role="alert"] button') as HTMLButtonElement;
+      requests.length = 0;
+      const retry = results.querySelector('[role="alert"] button') as HTMLButtonElement;
       assert.ok(retry);
       await act(async () => retry.click());
       await pause();
-      assert.equal(popular.querySelector('[role="alert"]'), null);
+      assert.equal(results.querySelector('[role="alert"]'), null);
+      assert.deepEqual(requests, mode === 'partial' ? ['NVDA'] : ['AAPL', 'MSFT', 'NVDA', 'AMZN', 'GOOGL']);
       assert.equal(popular.querySelectorAll(".market-overview-row").length, 5);
       assert.ok(Array.from(popular.querySelectorAll(".market-stock-quote strong")).every(node => node.textContent?.includes("123.45")));
       const quotedCells = [...document.querySelectorAll('.market-results-table td')].filter(cell => cell.textContent?.includes('123.45'));

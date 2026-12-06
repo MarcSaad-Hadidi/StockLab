@@ -30,6 +30,7 @@ import { useMarketRequest } from "./useMarketRequest";
 import {
   calculateTradeTotal,
   chartRanges,
+  formatQuotePrice,
   stockChartSeries,
   historyQuery,
   money,
@@ -698,7 +699,7 @@ export function StockDetailsPage({
               {quote.data && (
                 <>
                   <div className="stock-price-row">
-                    <strong>{formatPrice(quote.data.priceDecimal)}</strong>
+                    <strong>{formatQuotePrice(quote.data, locale)}</strong>
                     <span className={tone}>
                       {quote.data.change == null
                         ? "—"
@@ -940,7 +941,7 @@ export function StockDetailsPage({
                     <h2>{t("stockDetails.tabs.insights")}</h2>
                   </div>
                 </div>
-                <p className="stock-ai-copy">{t("stockPanels.priceFact", { price: formatPrice(quote.data?.priceDecimal), change: quote.data?.changePercent == null ? "—" : formatSignedPercent(quote.data.changePercent) })}</p>
+                <p className="stock-ai-copy">{t("stockPanels.priceFact", { price: formatQuotePrice(quote.data, locale), change: quote.data?.changePercent == null ? "—" : formatSignedPercent(quote.data.changePercent) })}</p>
                 {quote.data && <MarketDataProvenance {...quote.data} compact />}
                 <button className="stock-outline-button" type="button" onClick={() => setActiveTab("insights")}>{t("stockPanels.openInsights")}</button>
               </article>}
