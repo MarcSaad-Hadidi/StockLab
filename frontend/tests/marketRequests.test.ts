@@ -280,10 +280,10 @@ test("chart clicks debounce to the selected period and cancel abandoned queued h
   const { StockDetailsPage } = await import("../src/market/StockDetailsPage.tsx");
   const { marketDataApi } = await import("../src/api/marketDataClient.ts");
   const original = { quote: marketDataApi.quote, history: marketDataApi.history };
-  const requests: Array<{ range?: string; signal: AbortSignal; complete: () => void }> = [];
+  const requests: Array<{ range?: string; latest?: boolean; signal: AbortSignal; complete: () => void }> = [];
   marketDataApi.quote = async () => { throw new Error("offline quote fixture"); };
   marketDataApi.history = (symbol, query, signal, range) => new Promise((resolve, reject) => {
-    requests.push({ range, signal: signal!, complete: () => resolve({ symbol, interval: query.interval, currency: 'USD', bars: [] }) });
+    requests.push({ range, latest: "latest" in query && query.latest === true, signal: signal!, complete: () => resolve({ symbol, interval: query.interval, currency: 'USD', bars: [] }) });
     signal!.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true });
   });
   const root = createRoot(document.getElementById("root")!);
@@ -309,6 +309,43 @@ test("chart clicks debounce to the selected period and cancel abandoned queued h
     assert.match(document.querySelector('.stock-price-chart')!.textContent!, new RegExp(i18n.t('marketApi.noHistory')));
     await pause(350);
     assert.equal(requests.length, 2, 'No polling or automatic retries');
+    await clickRange('1D');
+    await pause(350);
+    assert.equal(requests[2]?.range, '1D', 'an unavailable quote must not block the chart');
+    assert.equal(requests[2].latest, true);
+  } finally {
+    await act(async () => root.unmount());
+    Object.assign(marketDataApi, original);
+  }
+});
+
+test("a confirmed empty history is a status while a provider failure offers a retry", async () => {
+  Object.assign(globalThis, { React: await import("react") });
+  await i18n.changeLanguage("en");
+  const { StockDetailsPage } = await import("../src/market/StockDetailsPage.tsx");
+  const { marketDataApi } = await import("../src/api/marketDataClient.ts");
+  const original = { quote: marketDataApi.quote, history: marketDataApi.history };
+  marketDataApi.quote = async () => { throw new Error("offline quote fixture"); };
+  let historyCalls = 0;
+  marketDataApi.history = createMarketDataApi("", async () => {
+    historyCalls++;
+    return historyCalls === 1
+      ? Response.json({ error: "market_data_provider_rate_limited" }, { status: 503 })
+      : Response.json({ error: "market_data_history_unavailable" }, { status: 404 });
+  }).history;
+  const root = createRoot(document.getElementById("root")!);
+  try {
+    await act(async () => root.render(createElement(StockDetailsPage, { requestedSymbol: 'AAPL', instrumentType: 'Common Stock', onBack() {} })));
+    await pause(350);
+    const chart = document.querySelector('.stock-price-chart')!;
+    const retry = chart.querySelector<HTMLButtonElement>('[role="alert"] button')!;
+    assert.ok(retry);
+    assert.match(chart.textContent!, /request limit/);
+    await act(async () => retry.click());
+    await pause(350);
+    assert.equal(chart.querySelector('[role="alert"]'), null);
+    assert.equal(chart.querySelector('[role="status"]')?.textContent, i18n.t('marketApi.noHistory'));
+    assert.equal(historyCalls, 2);
   } finally {
     await act(async () => root.unmount());
     Object.assign(marketDataApi, original);

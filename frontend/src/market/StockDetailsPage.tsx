@@ -472,27 +472,24 @@ export function StockDetailsPage({
   const loadNews = useCallback((signal: AbortSignal) => marketDataApi.news(symbol, signal), [symbol]);
   const news = useMarketRequest(`news:${symbol}`, loadNews, canTrade && activeTab === "news");
 
-  // For a closed market, 1D follows the latest observed session rather than an empty weekend.
-  const historyAnchorTime =
-    activeRange === "1D" && quote.data
-      ? Date.parse(quote.data.asOfUtc) + 60_000
-      : anchor.getTime();
   const loadHistory = useCallback(
     (signal: AbortSignal) =>
       marketDataApi.history(
         symbol,
-        historyQuery(activeRange, new Date(historyAnchorTime))!,
+        historyQuery(activeRange, anchor)!,
         signal,
         activeRange,
       ),
-    [symbol, activeRange, historyAnchorTime],
+    [symbol, activeRange, anchor],
   );
   const history = useMarketRequest(
     `history:${symbol}:${activeRange}`,
     loadHistory,
-    activeRange !== "1D" || !!quote.data,
+    true,
     300,
   );
+  const historyEmpty = history.error === "marketApi.noHistory" || history.data?.bars.length === 0;
+  const latestMinute = activeRange === "1D" ? history.data?.bars.at(-1)?.openTimeUtc : undefined;
   const metadata = marketDataApi.metadata(symbol);
   const companyName = quote.data?.name ?? metadata?.companyName ?? fundamentals.data?.name ?? symbol;
   const exchange = quote.data?.exchange ?? metadata?.exchange ?? fundamentals.data?.exchange;
@@ -804,23 +801,24 @@ export function StockDetailsPage({
                   </div>
                 </div>
                 <div className="stock-price-chart">
-                  <MarketRequestStatus {...history} loadingMessage="marketApi.loadingHistory" />
-                  {history.data && (history.data.bars.length ? (
+                  <MarketRequestStatus {...history} error={historyEmpty ? undefined : history.error} loadingMessage="marketApi.loadingHistory" />
+                  {history.data && history.data.bars.length > 0 && (
                     <StockHistoryChart
                       key={`${symbol}:${activeRange}`}
                       history={history.data}
                       range={activeRange}
                       locale={locale}
-                      currency={currency}
+                      currency={history.data.currency}
                       ariaLabel={t("stockDetails.historicalPriceChart", {
                         symbol,
                         range: activeRange,
                       })}
                       keyboardInstructions={t("stockDetails.chartKeyboardInstructions")}
                     />
-                  ) : <p role="status">{t("marketApi.noHistory")}</p>)}
+                  )}
+                  {historyEmpty && <p role="status">{t("marketApi.noHistory")}</p>}
                 </div>
-                {history.data && <MarketDataProvenance source={history.data.source} sourceOnly />}
+                {history.data && <MarketDataProvenance source={history.data.source} asOfUtc={latestMinute} sourceOnly={!latestMinute} />}
               </article>
               {canTrade && !showEnrichment && (
                 <button

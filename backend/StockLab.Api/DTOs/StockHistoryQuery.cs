@@ -24,13 +24,17 @@ public sealed class StockHistoryQuery : IValidatableObject
     [ModelBinder(BinderType = typeof(HistoryParameterModelBinder))]
     public StockHistoryInterval? Interval { get; init; }
 
+    [FromQuery(Name = "latest")]
+    [System.ComponentModel.Description("For a one-day Minute window, end the series at the last available observation within the previous seven days.")]
+    public bool Latest { get; init; }
+
     public StockHistoryRequest ToRequest(string symbol)
     {
         StockHistoryRange range = Interval is StockHistoryInterval.Minute or StockHistoryInterval.Hour
             ? new IntradayHistoryRange(ParseUtc(From!), ParseUtc(To!))
             : new CalendarHistoryRange(DateOnly.ParseExact(From!, "yyyy-MM-dd", CultureInfo.InvariantCulture),
                 DateOnly.ParseExact(To!, "yyyy-MM-dd", CultureInfo.InvariantCulture));
-        var request = new StockHistoryRequest(symbol, range, Interval!.Value);
+        var request = new StockHistoryRequest(symbol, range, Interval!.Value) { Latest = Latest };
         request.Validate();
         return request;
     }
