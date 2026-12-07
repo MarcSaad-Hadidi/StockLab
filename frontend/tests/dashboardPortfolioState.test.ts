@@ -54,7 +54,17 @@ async function mount() {
     async close() { await act(async () => root.unmount()); container.remove() } }
 }
 
-for (const language of ['en', 'fr']) {
+for (const [language, investmentLabel] of [['en', 'Add investment'], ['fr', 'Ajouter un investissement']]) {
+  test(`the Dashboard investment action links to Market in ${language}`, async () => {
+    await i18n.changeLanguage(language)
+    const view = await mount()
+    try {
+      const action = view.container.querySelector('.welcome-row a')
+      assert.equal(action?.getAttribute('href'), '/market')
+      assert.equal(action?.textContent?.trim(), `+ ${investmentLabel}`)
+    } finally { await view.close() }
+  })
+
   test(`a confirmed empty portfolio keeps real capital and offers Market in ${language}`, async () => {
     await i18n.changeLanguage(language)
     const view = await mount()
