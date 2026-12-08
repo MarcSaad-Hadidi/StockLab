@@ -81,20 +81,6 @@ jobs:
       - name: test sql result validator
         run: python -m unittest discover --start-directory .github/scripts/tests --verbose
 
-      - name: start sql server localdb
-        shell: pwsh
-        run: |
-          $instances = @(& SqlLocalDB info)
-          if ($LASTEXITCODE -ne 0) { throw 'Cannot inspect SQL Server LocalDB.' }
-          if ($instances -contains 'MSSQLLocalDB') {
-            & SqlLocalDB start MSSQLLocalDB
-          } else {
-            & SqlLocalDB create MSSQLLocalDB -s
-          }
-          if ($LASTEXITCODE -ne 0) { throw 'Cannot start SQL Server LocalDB.' }
-          & SqlLocalDB info MSSQLLocalDB
-          if ($LASTEXITCODE -ne 0) { throw 'Cannot verify the SQL Server LocalDB instance.' }
-
       - name: restore
         working-directory: backend
         run: dotnet restore StockLab.sln
@@ -114,6 +100,37 @@ jobs:
           New-Item -ItemType Directory -Force -Path $directory | Out-Null
           $tests | Set-Content -Encoding utf8 -Path (Join-Path $directory 'expected-tests.txt')
           Write-Output "Discovered $($tests.Count) SQL Server cases."
+
+      - name: wait for sql server localdb
+        shell: powershell
+        timeout-minutes: 2
+        run: |
+          # Opening a connection starts the automatic instance and verifies SQL is reachable.
+          $startedAt = Get-Date
+          $connectionString = 'Data Source=(localdb)\MSSQLLocalDB;Initial Catalog=master;Integrated Security=True;Connect Timeout=15;Pooling=False'
+          for ($attempt = 1; $attempt -le 4; $attempt++) {
+            $connection = [System.Data.SqlClient.SqlConnection]::new($connectionString)
+            try {
+              $connection.Open()
+              Write-Output 'SQL Server LocalDB is accepting connections.'
+              exit 0
+            } catch {
+              Write-Warning "LocalDB connection attempt $attempt failed: $($_.Exception.Message)"
+            } finally {
+              $connection.Dispose()
+            }
+            if ($attempt -lt 4) { Start-Sleep -Seconds 5 }
+          }
+
+          & SqlLocalDB info MSSQLLocalDB
+          $errorLog = Join-Path $env:LOCALAPPDATA 'Microsoft\Microsoft SQL Server Local DB\Instances\MSSQLLocalDB\error.log'
+          if (Test-Path -LiteralPath $errorLog) {
+            Get-Content -LiteralPath $errorLog -Tail 40
+          }
+          Get-WinEvent -FilterHashtable @{ LogName = 'Application'; StartTime = $startedAt } -ErrorAction SilentlyContinue |
+            Where-Object { $_.ProviderName -match 'SQL Server Local Database Runtime|^MSSQL' } |
+            Select-Object -First 6 TimeCreated, ProviderName, Id, Message | Format-List
+          throw 'SQL Server LocalDB did not accept a connection.'
 
       - name: test sql server
         run: dotnet test backend/StockLab.sln --configuration Release --no-build --no-restore --filter "Category=SqlServer" --logger "trx;LogFileName=sql-server.trx" --results-directory "${{ runner.temp }}/sql-server-results"

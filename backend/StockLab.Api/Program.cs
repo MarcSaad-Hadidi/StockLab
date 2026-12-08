@@ -100,6 +100,13 @@ builder.Services.AddPriceAlerts();
 builder.Services.AddPriceAlertMonitoring(builder.Configuration);
 builder.Services.AddPaperTrading();
 builder.Services.AddScoped<IPortfolioService, PortfolioService>();
+builder.Services.AddSingleton<BankOfCanadaExchangeRate>();
+builder.Services.AddHttpClient(BankOfCanadaExchangeRate.ClientName, client =>
+{
+    client.BaseAddress = new Uri("https://www.bankofcanada.ca/valet/");
+    client.Timeout = TimeSpan.FromSeconds(5);
+    client.MaxResponseContentBufferSize = 128 * 1024;
+}).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
 builder.Services.AddPersonalPortfolioHistory(builder.Configuration);
 builder.Services.AddAiTraderPortfolio();
 builder.Services.AddAiCurrentPositions();
@@ -246,6 +253,10 @@ builder.Services.AddKeyedSingleton<Microsoft.Extensions.Caching.Memory.IMemoryCa
         SizeLimit = services.GetRequiredService<Microsoft.Extensions.Options.IOptions<MarketDataCacheOptions>>().Value.SizeLimit
     }));
 builder.Services.AddMarketDataTerminal(builder.Configuration);
+builder.Services.AddOptions<PriceAlertMonitoringOptions>()
+    .Configure<Microsoft.Extensions.Options.IOptions<MarketDataProviderOptions>>((monitoring, marketData) =>
+        monitoring.Enabled = monitoring.Enabled
+            && (marketData.Value.Provider != "Mock" || marketData.Value.AllowSimulatedData));
 builder.Services.AddSingleton(services => new PortfolioPerformanceSource(
     services.GetRequiredService<Microsoft.Extensions.Options.IOptions<MarketDataProviderOptions>>().Value.Provider));
 if (runAiTraderCycle)

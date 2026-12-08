@@ -1,5 +1,6 @@
 using Microsoft.Extensions.Options;
 using StockLab.Application.Interfaces;
+using StockLab.Application.Trading;
 using StockLab.Infrastructure.MarketData;
 
 namespace StockLab.Api.Configuration;
@@ -36,6 +37,8 @@ public static class MarketDataTerminalRegistration
             }).ValidateOnStart();
 
         services.AddSingleton<MockMarketDataProvider>();
+        services.AddSingleton(sp => new MarketQuoteFreshnessPolicy(
+            sp.GetRequiredService<IOptions<MarketDataProviderOptions>>().Value.AllowSimulatedData));
         services.AddHttpClient(TwelveDataProvider.ClientName, (sp, client) =>
         {
             client.BaseAddress = new Uri("https://api.twelvedata.com/");

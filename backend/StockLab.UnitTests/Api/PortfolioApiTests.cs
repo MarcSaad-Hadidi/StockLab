@@ -707,7 +707,8 @@ public sealed partial class PortfolioApiTests
     {
         var now = DateTime.UtcNow;
         var token = new JwtSecurityToken(TestIssuer, TestAudience,
-            subject is null ? [] : [new Claim(JwtRegisteredClaimNames.Sub, subject), new Claim("session_version", "0")],
+            subject is null ? [] : [new Claim(JwtRegisteredClaimNames.Sub, subject), new Claim("session_version", "0"),
+                new Claim(JwtRegisteredClaimNames.Jti, Guid.NewGuid().ToString("D"))],
             notBefore: now.AddHours(-2), expires: expired ? now.AddHours(-1) : now.AddMinutes(30),
             signingCredentials: new SigningCredentials(new SymmetricSecurityKey(Encoding.UTF8.GetBytes(signingKey)),
                 SecurityAlgorithms.HmacSha256));

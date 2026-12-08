@@ -1,4 +1,4 @@
-import type { MarketAssetCategory, StockQuote, StockSearchResult } from "../api/marketDataApi.ts";
+import { errorKey, type MarketAssetCategory, type StockQuote, type StockSearchResult } from "../api/marketDataApi.ts";
 
 export const assetCategories = ["stocks", "etfs", "indices", "crypto"] as const;
 export type MarketAssetFilter = "all" | MarketAssetCategory;
@@ -19,6 +19,51 @@ const categoryForType: Record<string, MarketAssetCategory> = {
 
 export function matchesAssetFilter(asset: StockSearchResult, filter: MarketAssetFilter) {
   return filter === "all" || (asset.instrumentType != null && categoryForType[asset.instrumentType] === filter);
+}
+
+function normalizeSearchText(value: string) {
+  return value.trim().replace(/\s+/gu, " ").toUpperCase();
+}
+
+export function parseMarketSearch(value: string) {
+  const term = normalizeSearchText(value);
+  const listing = /^([^\s:]+)\s*:\s*([A-Z0-9][A-Z0-9 ._-]*)$/u.exec(term);
+  // Twelve Data's search expects the bare ticker. Keep the exchange for ranking the returned listings.
+  return listing ? { term: `${listing[1]}:${listing[2]}`, lookup: listing[1] } : { term, lookup: term };
+}
+
+const corporateSuffix = /(?:[, ]+(?:INC|INCORPORATED|CORP|CORPORATION|LTD|LIMITED|PLC)\.?)+$/u;
+const usStockExchanges = new Set(["NASDAQ", "NYSE", "AMEX"]);
+
+function searchRelevance(symbol: string, name: string, query: string, issuer: string) {
+  const ticker = symbol.split(":", 1)[0];
+  if (symbol === query && symbol.includes(":")) return 0;
+  if (ticker === query) return 1;
+  if (name === query) return 2;
+  if (name.replace(corporateSuffix, "") === issuer) return query === issuer ? 2 : 3;
+  if (ticker.startsWith(query) || name.startsWith(query)) return 4;
+  if (symbol.includes(query) || name.includes(query)) return 5;
+  return 6;
+}
+
+export function rankMarketSearchResults(assets: StockSearchResult[], query: string, filter: MarketAssetFilter) {
+  const issuer = query.replace(corporateSuffix, "");
+  const seen = new Set<string>();
+  const ranked = [];
+  for (const asset of assets) {
+    const symbol = normalizeSearchText(asset.symbol);
+    if (seen.has(symbol) || !matchesAssetFilter(asset, filter)) continue;
+    seen.add(symbol);
+
+    const relevance = searchRelevance(symbol, normalizeSearchText(asset.companyName), query, issuer);
+    // For equally exact matches, favor the USD listings on the main US exchanges used in Market.
+    const preferredListing = relevance <= 3 && asset.instrumentType === "Common Stock" && asset.currency === "USD"
+      && usStockExchanges.has(normalizeSearchText(asset.exchange ?? ""));
+    ranked.push({ asset, relevance, preferredListing });
+  }
+  return ranked
+    .sort((left, right) => left.relevance - right.relevance || Number(right.preferredListing) - Number(left.preferredListing))
+    .map(({ asset }) => asset);
 }
 
 export function canWatchSymbol(symbol: string) {
@@ -43,31 +88,70 @@ export async function loadMarketCatalog(
   return { assets, partial: failure !== undefined };
 }
 
-/** Maximum of five featured quotes, with three concurrent requests and no polling. */
-export async function loadFeaturedQuotes(
-  assets: StockSearchResult[],
+export type MarketQuoteResult = { quote: StockQuote; error?: never } | { quote?: never; error: string };
+
+export function createMarketQuoteLoader(
   load: (symbol: string, signal: AbortSignal) => Promise<StockQuote>,
-  signal: AbortSignal,
+  onUpdate: (results: Map<string, MarketQuoteResult>) => void,
 ) {
-  const results: { symbol: string; quote?: StockQuote; failed?: boolean }[] =
-    assets.slice(0, 5).map(({ symbol }) => ({ symbol }));
-  let cursor = 0;
-  let firstFailure: unknown;
-  await Promise.all(
-    Array.from({ length: 3 }, async () => {
-      while (cursor < results.length) {
-        signal.throwIfAborted();
-        const item = results[cursor++];
-        try {
-          item.quote = await load(item.symbol, signal);
-        } catch (error) {
-          signal.throwIfAborted();
-          item.failed = true;
-          firstFailure ??= error;
+  let requested = new Set<string>();
+  const inFlight = new Map<string, AbortController>();
+  const settled = new Map<string, MarketQuoteResult>();
+  const publish = () => onUpdate(new Map(settled));
+
+  async function request(symbol: string, { signal }: AbortController) {
+    let result: MarketQuoteResult;
+    try {
+      result = { quote: await load(symbol, signal) };
+    } catch (error) {
+      result = { error: errorKey(error) };
+    }
+    if (signal.aborted) return;
+    inFlight.delete(symbol);
+    settled.set(symbol, result);
+    publish();
+    startNext();
+  }
+
+  function startNext() {
+    for (const symbol of requested) {
+      if (inFlight.size === 3) break;
+      if (settled.has(symbol) || inFlight.has(symbol)) continue;
+      const controller = new AbortController();
+      inFlight.set(symbol, controller);
+      void request(symbol, controller);
+    }
+  }
+
+  return {
+    setSymbols(symbols: readonly string[]) {
+      requested = new Set(symbols);
+      // Preserve overlapping rows while a filter, search source, or page changes.
+      for (const [symbol, controller] of inFlight) {
+        if (!requested.has(symbol)) {
+          controller.abort();
+          inFlight.delete(symbol);
         }
       }
-    }),
-  );
-  if (results.length && results.every((item) => item.failed)) throw firstFailure;
-  return results;
+      const count = settled.size;
+      for (const symbol of settled.keys()) {
+        if (!requested.has(symbol)) settled.delete(symbol);
+      }
+      if (settled.size !== count) publish();
+      queueMicrotask(startNext);
+    },
+    retry() {
+      for (const symbol of requested) {
+        if (settled.get(symbol)?.error) settled.delete(symbol);
+      }
+      publish();
+      startNext();
+    },
+    dispose() {
+      requested.clear();
+      for (const controller of inFlight.values()) controller.abort();
+      inFlight.clear();
+      settled.clear();
+    },
+  };
 }

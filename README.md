@@ -30,7 +30,7 @@ L’état ci-dessous reflète le code fusionné dans `develop` au **23 octobre 2
 Le produit aide l’utilisateur à explorer les données de marché et à s’exercer à prendre des décisions de portefeuille sans envoyer d’ordres à un courtier.
 
 - **Marché** : recherche, cotations, historique OHLCV, valeurs en mouvement, fondamentaux, résultats et actualités. Le fournisseur `Mock` est sélectionné par défaut pour le développement et ses données sont explicitement signalées comme simulées ; les adaptateurs externes nécessitent leurs clés et leurs budgets. Les cours affichent leur source et leur date d’observation, distincte de l’heure de réception de la réponse affichée dans la liste de suivi et le détail d’une action.
-- **Compte** : inscription, connexion JWT par email ou Google, déconnexion locale, identité du top bar, lecture/modification du nom et de l’email, changement réel du mot de passe et récupération par lien email temporaire à usage unique. Google nécessite un client OAuth configuré et la récupération un serveur SMTP configuré. Les pages affichent les erreurs de validation et les échecs de l’API.
+- **Compte** : inscription, connexion JWT par email ou Google, déconnexion avec révocation de la session, identité du top bar, lecture/modification du nom et de l’email, changement réel du mot de passe et récupération par lien email temporaire à usage unique. Google nécessite un client OAuth configuré et la récupération un serveur SMTP configuré. Les pages affichent les erreurs de validation et les échecs de l’API.
 - **Paper trading personnel** : préparation et confirmation d’un achat ou d’une vente, exécution simulée, mise à jour atomique du cash et des positions, historique et valorisation. Les données privées sont liées à l’utilisateur authentifié.
 - **Watchlist** : consultation, ajout et suppression des symboles enregistrés pour le compte.
 - **AI Trader** : consultation du portefeuille système, des décisions originales et des rejets du risque, des transactions, des performances, des modèles et des backtests. `--run-ai-decisions` produit les décisions versionnées (#257) ; `--execute-ai-decisions` applique le risque et exécute les décisions explicitement désignées en paper trading, avec journal des tentatives (#258). `--capture-ai-performance` et le worker optionnel `AiPerformanceCycle` enregistrent la valorisation et le contexte des trades/modèles par créneau UTC (#259). La page ne déclenche ni entraînement ni ordre ; l'enchaînement automatique inférence/exécution reste une configuration opérationnelle distincte.
@@ -44,7 +44,7 @@ Le produit aide l’utilisateur à explorer les données de marché et à s’ex
 | Trading personnel | Ordres BUY/SELL `market` et `limit`, contrôles de cash/positions, confirmation, déduplication par `orderId`, persistance transactionnelle et gestion des changements de session. |
 | Dashboard, Portfolio, Transactions | Données du compte, valorisation actuelle avec cotations, observations de performance personnelles persistées, transactions récentes et historique filtré/paginé. Chargement, absence de données et erreurs restent des états distincts. |
 | Watchlist | API et intégration frontend livrées. |
-| Alertes de prix | CRUD privé et monitoring livrés ; intégration frontend (#57) et déclenchement persistant (#43) restants. |
+| Alertes de prix | Gestion depuis l’interface, surveillance des seuils et enregistrement automatique du prix et de la date du déclenchement. |
 | AI Trader backend | Portefeuille système indépendant, Risk Manager, exécution simulée, historiques persistés et calcul des métriques. Treize endpoints GET protégés, capture périodique optionnelle et contexte historique des trades/modèles ; aucune route d’exécution. |
 | AI Trader frontend | Sept sections connectées aux API de lecture (#59/#241), avec états de chargement, erreurs, données indisponibles et rafraîchissement manuel. Le résumé Dashboard (#251) lit les performances réelles et se réactualise au retour sur la page. Les services et exports privés doivent être configurés. |
 | ML | Ingestion/nettoyage/features, régression logistique et Random Forest, évaluation, signaux BUY/SELL/HOLD avec confiance, backtesting et comparaison Buy & Hold livrés. |
@@ -99,24 +99,38 @@ défaut. `PriceAlertMonitoring:Interval` configure l'intervalle (par exemple
 `"00:01:00"` dans `backend/StockLab.Api/appsettings.json` ou via
 `PriceAlertMonitoring__Interval`). La valeur est validée au démarrage.
 
+Définissez `PriceAlertMonitoring:Enabled=false` (ou `PriceAlertMonitoring__Enabled=false`)
+et redémarrez le backend pour arrêter la surveillance. Par défaut, elle est
+activée avec Twelve Data. Avec Mock, elle exige `MarketData:AllowSimulatedData=true`,
+même si la surveillance est explicitement activée.
+
 - Au plus une quote par symbole et par cycle, partagée entre tous les utilisateurs
   et toutes les conditions, via le pipeline de cache, déduplication et limitation du débit.
-- `Above` compare strictement `prix > cible`; `Below` compare strictement `prix < cible`.
-  L'égalité ne produit aucun match; les devises doivent correspondre.
+- `Above` exige un prix strictement supérieur à la cible et `Below` un prix
+  strictement inférieur. Le cours est arrondi à quatre décimales, comme le
+  seuil et le prix enregistré. Les devises doivent correspondre.
 - Le worker attend le premier intervalle, crée un scope par cycle et ne lance
   jamais deux cycles simultanément. Les quotes manquantes ou en erreur sont isolées par symbole.
-- #42 retourne des `PriceAlertMatch` avec l'heure d'observation de la quote et
-  ne persiste pas encore `Triggered`. La mutation atomique appartient à #43.
+- Le passage à `Triggered` enregistre le prix, la date UTC du déclenchement,
+  la source et la date d'observation du cours en une seule mise à jour.
+  Le cours doit avoir été observé au moment ou après la dernière création,
+  modification ou réactivation de l'alerte. La version de la ligne empêche deux cycles
+  d'enregistrer le même déclenchement ou d'appliquer un seuil modifié entre-temps.
 
-Le fournisseur `Mock` reste le défaut hors ligne en Development. Avec un fournisseur externe,
-`PriceAlertMonitoring:DailyQuoteBudget` limite le monitoring à 200 lookups par jour
-UTC par défaut, tous utilisateurs et symboles confondus. Après épuisement, les
-symboles restants sont reportés au prochain jour UTC, en reprenant après le dernier
-symbole traité. Les erreurs, quotes absentes et hits de cache comptent aussi.
-La limite, strictement positive, est configurable et stockée en mémoire par instance;
-un redémarrage la réinitialise. Ce budget laisse les requêtes foreground indépendantes
-et ne remplace pas le quota du fournisseur. Sans alerte active, aucun appel de
-données de marché n'est effectué. Les symboles sont nettoyés avant journalisation.
+Le fournisseur `Mock` reste le défaut hors ligne en Development.
+L'activation explicite de `MarketData:AllowSimulatedData=true` permet d'exécuter
+des ordres fictifs avec ces cours historiques. Une alerte créée aujourd'hui
+ne peut pas se déclencher sur une observation historique antérieure.
+Avec un fournisseur externe,
+`PriceAlertMonitoring:DailyQuoteBudget` limite la surveillance à 200 consultations
+par jour UTC et par instance, partagées entre tous les utilisateurs. Une part
+du budget est libérée chaque heure. Les symboles sont examinés à tour de rôle,
+et chaque consultation compte, même si le cache répond ou si le fournisseur
+échoue. Un échec reporte la nouvelle tentative pour ce symbole de cinq minutes.
+La page Alertes affiche l'état de surveillance, la dernière vérification
+réussie et le motif d'un report lorsqu'il est connu. Le compteur de consultations
+repart à zéro au redémarrage. Le fournisseur applique ses propres quotas aux
+appels qu'il reçoit, y compris ceux des autres fonctionnalités du site.
 
 ## Structure du dépôt
 
@@ -177,7 +191,7 @@ Installez les dépendances et démarrez le serveur de développement Vite :
     npm --prefix frontend ci
     npm --prefix frontend run dev -- --host 127.0.0.1
 
-Ouvrez [http://127.0.0.1:5173/](http://127.0.0.1:5173/) lorsque Vite a démarré ; si le port est occupé, utilisez celui indiqué dans le terminal. La racine redirige vers `/login`. Les autres routes comprennent `/register`, `/market`, `/dashboard`, `/portfolio`, `/transactions`, `/watchlist`, `/alerts`, `/ai-trader` et `/profile`.
+Ouvrez [http://127.0.0.1:5173/](http://127.0.0.1:5173/) lorsque Vite a démarré. Si le port est occupé, utilisez celui indiqué dans le terminal. La racine ouvre `/dashboard` si une session non expirée est présente dans le navigateur, et `/login` sinon. Les autres routes comprennent `/register`, `/market`, `/portfolio`, `/transactions`, `/watchlist`, `/alerts`, `/ai-trader` et `/profile`.
 
 Login et Register utilisent réellement le backend. Une interface démarrée seule ne suffit pas à créer un compte ou à charger les données privées : configurez aussi l’API et SQL ci-dessous.
 
@@ -190,6 +204,14 @@ L’ancien build Dashboard reste disponible si nécessaire :
 
     npm --prefix frontend run build:dashboard
     npm --prefix frontend run preview -- --config vite.dashboard.config.ts --host 127.0.0.1
+
+Les tests de mise en page mobile démarrent leur propre serveur Vite et utilisent
+des réponses API de test. Ils vérifient les cinq vues à 320 et 390 px avec une
+barre de défilement verticale, en français et en anglais, dans les deux thèmes.
+
+    cd frontend
+    npx playwright install chromium
+    npm run test:layout
 
 ### API backend
 
@@ -253,14 +275,29 @@ En environnement `Development`, OpenAPI est disponible à `/openapi/v1.json`. Le
 | GET | `/api/portfolio/transactions`, `/api/portfolio/transactions/history` | Transactions récentes et historique paginé |
 | GET | `/api/portfolio/performance/history?range=1M` | Observations de valorisation personnelles persistées, par période UTC |
 | GET / POST / DELETE | /api/watchlist et /api/watchlist/{symbol} | Liste, ajout et suppression de symboles |
-| GET / POST / PUT / DELETE | /api/alerts et /api/alerts/{id} | Gestion des alertes ; désactivation par POST /api/alerts/{id}/disable |
+| GET / POST / PUT / DELETE | /api/alerts et /api/alerts/{id} | Gestion des alertes. Les routes POST /api/alerts/{id}/enable et /api/alerts/{id}/disable changent leur état. |
 | GET | /api/ai-trader/* | Treize lectures protégées : portefeuille, performances/cycles, décisions, transactions, modèles et backtests |
 
-Après connexion, les routes privées utilisent `Authorization: Bearer <token>`. La session frontend est conservée dans `localStorage`, vérifiée à l’expiration et actualisée lors des changements de session. La déconnexion efface la session locale. Chaque requête privée vérifie aussi la version de session du compte en base : un changement ou une réinitialisation de mot de passe révoque tous ses anciens JWT, y compris celui de la session courante. Une nouvelle connexion avec le nouveau mot de passe fournit un token valide. Appliquer les migrations avant le déploiement ; les sessions émises avant `AddUserSessionVersion` doivent se reconnecter une fois.
+Après connexion, les routes privées utilisent `Authorization: Bearer <token>`.
+La déconnexion révoque le jeton de la session utilisée, puis efface la session
+locale et synchronise les onglets qui la partagent. Les autres appareils restent
+connectés. En cas d’échec réseau, l’interface permet de réessayer.
+
+Chaque requête privée vérifie la révocation du jeton et la version de session du
+compte en base. Un changement ou une réinitialisation du mot de passe révoque
+tous les anciens jetons du compte. Appliquez les migrations avant le déploiement.
 
 Le parcours `/forgot-password` → email → `/reset-password` est disponible en français et en anglais. Les liens expirent après 30 minutes par défaut et deviennent inutilisables après une réinitialisation, un changement de mot de passe ou d'adresse email. Le serveur conserve uniquement l'empreinte du jeton, jamais le jeton ni un mot de passe en clair. La demande affiche une confirmation conditionnelle identique pour une adresse connue ou inconnue ; elle ne garantit pas la livraison de l'email. Le service reste indisponible tant que SMTP n'est pas configuré et activé. La configuration, la migration et la limite de la file d'envoi en mémoire sont détaillées dans le [README backend](backend/README.md).
 
 Google utilise une fenêtre d’authentification et un échange de code côté backend. Les signatures et les claims Google sont vérifiés avant de créer ou retrouver le compte et de délivrer le JWT StockLab habituel. Une première connexion crée aussi le portefeuille personnel ; les connexions suivantes utilisent l’identifiant Google stable. Un compte créé avec Google n’a pas de mot de passe local tant qu’il n’en a pas défini par récupération. Une récupération réussie dissocie Google et invalide les preuves de liaison précédentes, en plus des anciennes sessions ; Google peut être relié à nouveau avec le nouveau mot de passe. Le [guide de configuration Google](docs/google-authentication.md) décrit les credentials, les origines autorisées et les vérifications à effectuer avec un véritable client OAuth. Aucune connexion Google simulée n’est disponible dans l’application.
+
+#### Logos d’actifs
+
+Les vues privées et les fiches d’actifs affichent un badge de symbole généré par
+StockLab. Le catalogue Market charge les logos pris en charge depuis Elbstream
+avec une attribution visible et un badge de secours si l’image échoue. Elbstream
+propose l’auto-hébergement et le cache partagé dans son offre sous licence.
+[Offre et attribution Elbstream](https://elbstream.com/logos)
 
 #### Portfolio API
 
@@ -283,6 +320,15 @@ Les réponses documentées sont 200, 401, 404 (`portfolio_not_found`) et 500.
 Une lecture ne crée jamais de portefeuille manquant. Voir le
 [contrat détaillé et les tests](backend/README.md#portfolio-api).
 
+Dans **Profil → Préférences**, l’utilisateur choisit USD (par défaut) ou CAD.
+La préférence est enregistrée sur le compte et restaurée à la connexion. Le CAD
+utilise le dernier taux de référence quotidien disponible de la Banque du Canada,
+affiché avec sa date. Ce même taux est appliqué aux soldes, valorisations, gains
+ou pertes, transactions et observations historiques affichés. La courbe ne mesure
+donc pas les variations historiques du change. Les cotations gardent leur devise
+d’origine et les ordres personnels sont comptabilisés en USD. Si le taux est
+indisponible, le site indique que les montants sont affichés en USD. [Taux de change quotidiens](https://www.bankofcanada.ca/rates/exchange/daily-exchange-rates-/)
+
 #### Ordres et précision comptable
 
 Les ordres personnels `market` et `limit` sont évalués lors de la soumission. Une limite non atteinte produit un rejet : elle ne crée pas d’ordre en attente surveillé en arrière-plan. Le backend vérifie le cash disponible, la quantité détenue et les limites de stockage, puis enregistre cash, position et transaction atomiquement.
@@ -293,7 +339,7 @@ L’`orderId` rend une soumission identique rejouable sans seconde exécution. A
 
 #### Alertes et AI Trader
 
-L’[API Price Alerts](backend/README.md#price-alerts-api-41) isole les alertes par utilisateur, valide les conditions `Above`/`Below` en USD et gère les conflits de concurrence. Son écran frontend reste non connecté.
+L’[API Price Alerts](backend/README.md#price-alerts-api-41) isole les alertes par utilisateur, valide les conditions `Above`/`Below` en USD et gère les conflits de concurrence. La page Alertes permet de créer, modifier, désactiver, réactiver et supprimer les alertes du compte. L’onglet Déclenchées affiche le prix et la date de chaque déclenchement enregistré.
 
 Les [onze routes AI Trader](backend/README.md#ai-trader-http-api-80) exposent un portefeuille système partagé entre utilisateurs authentifiés, séparé des portefeuilles personnels. Les GET ne créent pas de capital, n’exécutent aucun ordre et ne capturent pas de point de performance. Les montants, prix et quantités sont des chaînes décimales ; les taux sont des fractions numériques (`0.12` signifie 12 %).
 
@@ -339,6 +385,13 @@ La configuration de base sélectionne `TwelveData` et exige la clé du site au d
 Pour des cours réels en local, définir `MarketData__Provider=TwelveData` en Development et fournir la clé `TwelveData:Keys:Website` via les user-secrets. En production ou staging, injecter cette clé depuis les secrets de l’environnement : les user-secrets de développement n’y sont pas chargés.
 
 `Mock` est réservé à Development, Testing ou à un scénario explicitement simulé avec `MarketData:AllowSimulatedData=true` (variable `MarketData__AllowSimulatedData`). Ce dernier réglage ne doit pas être activé pour un site destiné à afficher des cours réels. Une clé sélectionnée manquante ou invalide arrête le démarrage ; une erreur Twelve Data reste une indisponibilité et ne déclenche jamais un repli vers Mock ni vers une autre clé.
+
+Pour les ordres et les alertes sur des cours Twelve Data, StockLab exige que le
+fournisseur signale le marché ouvert et que le cours ait été observé dans les
+20 dernières minutes. Le cours reste consultable quand l'exécution est refusée.
+Les nouvelles transactions et alertes déclenchées conservent la source du cours
+et son heure d'observation UTC. Les anciennes lignes sans provenance laissent
+ces champs vides.
 
 Pour les secrets locaux, préférez les user-secrets .NET depuis la racine du dépôt :
 
@@ -452,7 +505,7 @@ Ne poussez pas directement vers main ou develop. Gardez les changements liés à
 
 ## Limites et feuille de route
 
-- Connecter l’interface Alerts à l’API (#57), persister le déclenchement des alertes (#43) et compléter les tests dédiés watchlist/alertes (#89).
+- Compléter les tests dédiés watchlist/alertes (#89).
 - Déployer les commandes d’inférence (#257) et de risque/exécution simulée (#258), puis compléter la synchronisation des données et exports, la planification périodique et les captures de performance (#259). Un bot autonome opérationnel reste à déployer.
 - Intégrer les événements de domaine/Azure Service Bus et les tâches AWS SQS/Lambda. Le stockage S3 des modèles est déjà disponible ; les autres usages cloud et leur exploitation doivent être traités séparément.
 - Lever, si nécessaire, le plafond de vingt cotations de la page Portfolio. Au-delà, ses agrégats de marché restent indisponibles ; les positions et les montants comptables restent consultables.

@@ -68,6 +68,7 @@ and Transactions; AI accounting is defined separately below.
 | PasswordHash | Nullable `nvarchar(1024)`; encoded password-hasher output when set; null for Google-only accounts |
 | GoogleSubject | Nullable `nvarchar(255)`, binary collation; unique filtered index where nonnull; stable Google `sub`, also an optimistic concurrency token |
 | PreferredLanguage | `nvarchar(2)`, default `en`, CHECK in (`en`, `fr`); SQL Server binary collation keeps the stored codes lowercase |
+| PortfolioCurrency | `char(3)`, default `USD`, CHECK in (`USD`, `CAD`) with SQL Server binary collation; personal portfolio display preference |
 | SessionVersion | `bigint`, default `0`, CHECK >= 0; monotonic JWT revocation counter, also an optimistic concurrency token |
 | PasswordResetTokenHash | Nullable `varbinary(32)`; SHA-256 digest of a random 32-byte recovery token; plaintext is never stored |
 | PasswordResetExpiresAtUtc | Nullable `datetime2(7)`; token expiry, 30 minutes by default and at most 60 |
@@ -80,6 +81,10 @@ Registration normalizes email consistently before lookup and insert. The unique
 index prevents concurrent duplicate registrations. Hash format, validation and
 authentication are implemented by #16/#17, not by this document.
 
+`AddPortfolioCurrencyPreference` defaults existing users to USD. This user setting
+controls display conversion. The personal trading ledger, settlement currency and
+valuation snapshots remain in USD.
+
 Password recovery (#298) persists a new token digest before SMTP delivery. Each
 new issuance replaces the previous digest. Reset verifies expiry and the digest
 in constant time, then updates the password hash, clears the token/expiry and
@@ -89,6 +94,18 @@ email change also clears the token and expiry. Existing rows receive nullable co
 without changing passwords, sessions, profiles or financial data. Migration
 `AddPasswordRecovery` Down drops only these three columns, invalidating outstanding
 links; it preserves existing password hashes and session revocations.
+
+### UserSessionRevocations
+
+| Column | Type / constraint |
+| --- | --- |
+| UserId | FK Users.Id, part of the primary key |
+| SessionId | `uniqueidentifier`, the signed JWT identifier and the other part of the primary key |
+| RetainUntilUtc | `datetime2`, indexed UTC deadline covering JWT expiry and clock skew |
+
+One row per revoked session. Protected requests check this pair and the owner's
+session version. Logout creates the row and prunes expired records. Downgrading
+the migration is blocked while any row is still within its retention period.
 
 Google authentication (#299), migration `20261115035556_AddGoogleAuthentication`,
 makes PasswordHash nullable and adds GoogleSubject without changing existing
@@ -209,6 +226,8 @@ with its concurrency token.
 | ExecutionPrice | `decimal(19,4)`, > 0 |
 | TotalAmount | `decimal(27,12)`, > 0 |
 | ExecutedAtUtc | `datetime2(7)` |
+| QuoteSource | nullable `varchar(16)`, `TwelveData` or `Mock` |
+| QuoteObservedAtUtc | nullable `datetimeoffset(7)`, UTC source observation time |
 
 Append-only ledger of successful executions. Quantity is normalized to eight
 decimals and ExecutionPrice to four decimals (midpoints away from zero).
@@ -217,6 +236,8 @@ amount updates cash without further rounding. The minimum positive trade total i
 0.000000000001. At a constant execution price and without fees, cash plus the
 remaining position's value is conserved through split BUY/SELL orders.
 No fees, deposits, short sales or partial fills are modeled in V1.
+New transactions record both quote provenance fields. Both are NULL on legacy
+rows without known provenance.
 OrderId is a stable operation identifier for retries, not a broker order ID.
 The trading API uses the quote's exchange metadata to resolve unqualified and
 qualified aliases to the same Symbol in both Transactions and Holdings. Distinct
@@ -271,17 +292,32 @@ Unique (UserId, Symbol). Rows can be removed independently of holdings and alert
 | Status | `varchar(9)`: Active, Disabled or Triggered |
 | TriggeredPrice | `decimal(19,4)`, NULL unless Triggered; > 0 when present |
 | TriggeredAtUtc | `datetime2(7)`, NULL unless Triggered |
+| QuoteSource | nullable `varchar(16)`, `TwelveData` or `Mock` |
+| QuoteObservedAtUtc | nullable `datetimeoffset(7)`, UTC source observation time |
 | CreatedAtUtc | `datetime2(7)` |
 | UpdatedAtUtc | `datetime2(7)`, >= CreatedAtUtc |
 | Version | `rowversion` |
 
 CHECK: Triggered requires both trigger fields; other statuses require both NULL.
-TriggeredAtUtc must be >= CreatedAtUtc when present. Multiple targets for the same
-symbol are allowed. The monitor shares a quote across alerts for the same symbol
-and currency. Proposed condition semantics are strict `price > target` for Above
-and `price < target` for Below. Triggered is terminal; creating another alert is
-required to rearm. The status change uses a conditional atomic update from Active
-so two workers cannot record the same trigger twice.
+TriggeredAtUtc is the UTC time the monitor detected the condition, at or after
+the previous update time. Multiple targets for the same symbol are allowed.
+The monitor shares one quote per symbol and checks currency before comparison.
+An observation must be eligible under the order freshness policy and must be
+at or after the most recent alert creation, edit or activation. New triggers
+record both provenance fields atomically. Both remain NULL on legacy triggers.
+The stored four-decimal quote price must be strictly higher for Above or strictly
+lower for Below. Create another alert to rearm a Triggered rule. The atomic write
+requires Active status and the rowversion read before the quote lookup.
+
+### PriceAlertMonitoringStates
+
+One row per alert, keyed by `PriceAlertId` with a foreign key to `PriceAlerts.Id`.
+Deleting an alert removes its monitoring row in the same transaction.
+The row records the alert revision, the monitoring status and
+reason, the cycle start, the last successful check and the earliest known retry
+in UTC. A monitor writes only for the current active revision. Operational
+updates leave the alert's rowversion available for concurrent rule edits.
+Existing alerts are initialized as Pending with empty timestamps.
 
 ## AI Trader and ML metadata
 

@@ -10,6 +10,7 @@ public sealed class ExceptionHandlingMiddleware(
     private static int ProviderStatus(MarketDataProviderFailure failure) => failure switch
     {
         MarketDataProviderFailure.RangeTooLarge => 400,
+        MarketDataProviderFailure.HistoryUnavailable => 404,
         MarketDataProviderFailure.Timeout => 504,
         MarketDataProviderFailure.InvalidRequest or MarketDataProviderFailure.MalformedResponse => 502,
         _ => 503
@@ -17,6 +18,7 @@ public sealed class ExceptionHandlingMiddleware(
     private static ApiErrorResponse ProviderError(MarketDataProviderFailure failure) => failure switch
     {
         MarketDataProviderFailure.RangeTooLarge => new("market_data_range_too_large", "Request a smaller history range."),
+        MarketDataProviderFailure.HistoryUnavailable => new("market_data_history_unavailable", "No market history is available for this period."),
         MarketDataProviderFailure.Timeout => new("market_data_provider_timeout", "Market data provider timed out."),
         MarketDataProviderFailure.UpstreamRateLimited => new("market_data_provider_rate_limited", "Market data provider is temporarily rate limited."),
         MarketDataProviderFailure.InvalidRequest or MarketDataProviderFailure.MalformedResponse =>

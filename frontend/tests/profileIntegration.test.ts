@@ -6,6 +6,8 @@ import { fileURLToPath } from 'node:url'
 import { JSDOM } from 'jsdom'
 import React, { act } from 'react'
 import { profileApi, ProfileApiError } from '../src/api/profileApi.ts'
+import { preferencesApi } from '../src/api/preferencesApi.ts'
+import { preferencesChangedKey } from '../src/preferences/preferencesContext.ts'
 import { portfolioApi } from '../src/api/portfolioApi.ts'
 import { saveAuthSession, getAuthSession, clearAuthSession, authStorageKey } from '../src/auth/authStorage.ts'
 import { useProfileData } from '../src/profile/useProfileData.ts'
@@ -33,6 +35,74 @@ async function mount(component: React.ReactElement) {
   return { container, async close() { await act(async () => root.unmount()); container.remove() } }
 }
 function seed() { window.localStorage.clear(); saveAuthSession(session) }
+
+for (const language of ['en', 'fr'] as const) {
+  test(`Profile updates linked field errors and blocks both save paths in ${language}`, async t => {
+    seed()
+    await setLanguage(language)
+    t.mock.method(profileApi, 'getProfile', async () => profile)
+    t.mock.method(portfolioApi, 'getPortfolio', async () => capital)
+    const put = t.mock.method(profileApi, 'updateProfile', async request => ({ ...profile, ...request }))
+    const { default: Page } = await import('../src/profile/ProfilePage.tsx')
+    const view = await mount(React.createElement(Page))
+    try {
+      await act(async () => view.container.querySelector<HTMLButtonElement>('.summary-primary')!.click())
+      const form = view.container.querySelector<HTMLFormElement>('#profile-form')!
+      const name = form.querySelector<HTMLInputElement>('input[type="text"]')!
+      const email = form.querySelector<HTMLInputElement>('input[type="email"]')!
+      const save = [...view.container.querySelectorAll<HTMLButtonElement>('#profile-form button[type="submit"], button[form="profile-form"]')]
+      assert.equal(save.length, 2)
+      const change = (input: HTMLInputElement, value: string) => act(async () => {
+        Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value')!.set!.call(input, value)
+        input.dispatchEvent(new dom.window.Event('input', { bubbles: true }))
+      })
+      const fieldMessage = (input: HTMLInputElement) => {
+        const id = input.getAttribute('aria-describedby')
+        const message = document.getElementById(id ?? '')
+        assert.ok(message)
+        assert.ok(input.closest('.profile-info-row')?.contains(message))
+        assert.equal(input.getAttribute('aria-invalid'), 'true')
+        return message.textContent
+      }
+      const assertBlocked = async () => {
+        assert.ok(save.every(button => button.disabled))
+        await act(async () => form.dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true })))
+        assert.equal(put.mock.callCount(), 0)
+      }
+      const fullNameRequired = language === 'en' ? 'Enter your full name.' : 'Saisissez votre nom complet.'
+      const emailRequired = language === 'en' ? 'Enter your email address.' : 'Saisissez votre adresse e-mail.'
+      const emailInvalid = language === 'en' ? 'Enter a valid email address.' : 'Saisissez une adresse e-mail valide.'
+
+      assert.ok(save.every(button => !button.disabled))
+      await change(name, '   ')
+      assert.equal(fieldMessage(name), fullNameRequired)
+      await assertBlocked()
+
+      await change(email, 'samira@@example.com')
+      assert.equal(fieldMessage(email), emailInvalid)
+      await change(name, 'Samira Dupont')
+      assert.equal(name.getAttribute('aria-invalid'), 'false')
+      assert.equal(name.hasAttribute('aria-describedby'), false)
+      assert.doesNotMatch(form.textContent!, new RegExp(fullNameRequired))
+      await assertBlocked()
+
+      await change(email, 'samira@-example.com')
+      assert.equal(fieldMessage(email), emailInvalid)
+      await assertBlocked()
+      await change(email, '')
+      assert.equal(fieldMessage(email), emailRequired)
+      await assertBlocked()
+
+      await change(email, 'samira+profile@sub.example.com')
+      assert.equal(email.getAttribute('aria-invalid'), 'false')
+      assert.equal(email.hasAttribute('aria-describedby'), false)
+      assert.ok(save.every(button => !button.disabled))
+      await act(async () => save[0].click())
+      assert.equal(put.mock.callCount(), 1)
+      assert.equal(getAuthSession()?.user.email, 'samira+profile@sub.example.com')
+    } finally { await view.close(); await setLanguage('en') }
+  })
+}
 
 test('Profile blocks the global language selector while identity fields are being edited', async t => {
   seed(); await setLanguage('en')
@@ -538,3 +608,66 @@ for (const operation of ['load', 'save'] as const) {
     })
   }
 }
+
+test('profile preferences load, save, roll back on failure, and refresh after same-account tab changes', async t => {
+  seed()
+  await setLanguage('en')
+  t.mock.method(profileApi, 'getProfile', async () => profile)
+  t.mock.method(portfolioApi, 'getPortfolio', async () => capital)
+  let remote = { userId: user.id, emailNotifications: false, tradeAlerts: false, marketingCommunications: false, darkMode: false }
+  const get = t.mock.method(preferencesApi, 'get', async () => remote)
+  let finish!: () => void
+  t.mock.method(preferencesApi, 'update', (_token, id, patch) => {
+    assert.equal(id, user.id)
+    assert.deepEqual(patch, { darkMode: true })
+    return new Promise(resolve => { finish = () => { remote = { ...remote, ...patch }; resolve(remote) } })
+  })
+  const { AccountPreferences } = await import('../src/preferences/AccountPreferences.tsx')
+  const { default: Page } = await import('../src/profile/ProfilePage.tsx')
+  const view = await mount(React.createElement(AccountPreferences, null, React.createElement(Page)))
+  const switches = () => Array.from(view.container.querySelectorAll<HTMLInputElement>('input[role="switch"]'))
+  try {
+    assert.equal(switches().length, 4)
+    assert.ok(switches().every(input => !input.disabled && !input.checked))
+    await act(async () => switches()[3].click())
+    assert.equal(document.documentElement.dataset.stocklabTheme, 'dark')
+    assert.ok(switches().every(input => input.disabled))
+    await act(async () => finish())
+    assert.match(view.container.textContent!, /Preferences saved/)
+    assert.ok(window.localStorage.getItem(preferencesChangedKey)?.startsWith(user.id + ':'))
+
+    const priorCalls = get.mock.callCount()
+    remote = { ...remote, darkMode: false, marketingCommunications: true }
+    await act(async () => window.dispatchEvent(new dom.window.StorageEvent('storage',
+      { key: preferencesChangedKey, newValue: 'different-account:1' })))
+    assert.equal(get.mock.callCount(), priorCalls)
+    assert.equal(switches()[3].checked, true)
+    await act(async () => window.dispatchEvent(new dom.window.StorageEvent('storage',
+      { key: preferencesChangedKey, newValue: user.id + ':2' })))
+    assert.equal(document.documentElement.dataset.stocklabTheme, undefined)
+    assert.equal(switches()[2].checked, true)
+
+    t.mock.method(preferencesApi, 'update', async () => { throw new Error('offline') })
+    await act(async () => switches()[3].click())
+    assert.equal(switches()[3].checked, false)
+    assert.equal(document.documentElement.dataset.stocklabTheme, undefined)
+    assert.match(view.container.textContent!, /Could not confirm the change/)
+  } finally { await view.close() }
+})
+
+test('switching accounts clears dark mode and ignores preferences from the old token', async t => {
+  seed()
+  let returnOld!: () => void
+  const other = { ...user, id: 'second-account' }
+  const values = { emailNotifications: false, tradeAlerts: false, marketingCommunications: false, darkMode: false }
+  t.mock.method(preferencesApi, 'get', (_auth, userId) => userId === user.id
+    ? new Promise(resolve => { returnOld = () => resolve({ userId, ...values, darkMode: true }) })
+    : Promise.resolve({ userId, ...values }))
+  const { AccountPreferences } = await import('../src/preferences/AccountPreferences.tsx')
+  const view = await mount(React.createElement(AccountPreferences, null, React.createElement('div')))
+  try {
+    await act(async () => { saveAuthSession({ ...session, user: other, accessToken: 'another-token' }) })
+    await act(async () => returnOld())
+    assert.equal(document.documentElement.dataset.stocklabTheme, undefined)
+  } finally { await view.close() }
+})

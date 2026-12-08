@@ -16,6 +16,7 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.IdentityModel.Tokens;
 using StockLab.Domain.Entities;
 using StockLab.Infrastructure.Persistence;
+using StockLab.Infrastructure.Portfolios;
 
 namespace StockLab.UnitTests.Api;
 
@@ -24,6 +25,128 @@ public sealed class UserProfileApiTests
     private const string TestIssuer = "StockLab.Api.Tests";
     private const string TestAudience = "StockLab.Tests";
     private const string TestSigningKey = "test-only-signing-key-at-least-32-bytes-long";
+
+    [Fact]
+    public async Task Preferences_are_private_persistent_and_patch_only_the_requested_settings()
+    {
+        await using var fixture = await UserProfileFixture.CreateAsync();
+        var account = await CreateSignedInAccountAsync(fixture, "Original", "preferences@example.com");
+        var other = await CreateSignedInAccountAsync(fixture, "Other", "other-prefs@example.com");
+
+        using var anonymous = await fixture.Client.GetAsync("/api/profile/preferences");
+        Assert.Equal(HttpStatusCode.Unauthorized, anonymous.StatusCode);
+        using var anonymousPatch = await SendPreferencesAsync(fixture.Client, null, """{"darkMode":true}""");
+        Assert.Equal(HttpStatusCode.Unauthorized, anonymousPatch.StatusCode);
+        using var rejected = await SendPreferencesAsync(fixture.Client, account.Token,
+            JsonSerializer.Serialize(new { userId = other.Id, darkMode = true }));
+        Assert.Equal(HttpStatusCode.BadRequest, rejected.StatusCode);
+        using var empty = await SendPreferencesAsync(fixture.Client, account.Token, "{}");
+        Assert.Equal(HttpStatusCode.BadRequest, empty.StatusCode);
+        using var malformed = await SendPreferencesAsync(fixture.Client, account.Token, """{"darkMode":"true"}""");
+        Assert.Equal(HttpStatusCode.BadRequest, malformed.StatusCode);
+        foreach (var value in new[] { "EUR", "", "cad" })
+        {
+            using var invalidCurrency = await SendPreferencesAsync(fixture.Client, account.Token,
+                JsonSerializer.Serialize(new { portfolioCurrency = value }));
+            Assert.Equal(HttpStatusCode.BadRequest, invalidCurrency.StatusCode);
+        }
+
+        using var changed = await SendPreferencesAsync(fixture.Client, account.Token,
+            """{"emailNotifications":true,"tradeAlerts":true,"marketingCommunications":true,"darkMode":true}""");
+        Assert.Equal(HttpStatusCode.OK, changed.StatusCode);
+        using var currency = await SendPreferencesAsync(fixture.Client, account.Token, """{"portfolioCurrency":"CAD"}""");
+        Assert.Equal(HttpStatusCode.OK, currency.StatusCode);
+        using var partial = await SendPreferencesAsync(fixture.Client, account.Token, """{"tradeAlerts":false}""");
+        Assert.Equal(HttpStatusCode.OK, partial.StatusCode);
+
+        using var login = await LoginAsync(fixture.Client, "preferences@example.com");
+        using var loginBody = JsonDocument.Parse(await login.Content.ReadAsStringAsync());
+        var newToken = loginBody.RootElement.GetProperty("accessToken").GetString();
+        using var saved = await SendPreferencesAsync(fixture.Client, newToken);
+        Assert.Equal(HttpStatusCode.OK, saved.StatusCode);
+        Assert.True(saved.Headers.CacheControl?.NoStore);
+        using var body = JsonDocument.Parse(await saved.Content.ReadAsStringAsync());
+        Assert.Equal(account.Id, body.RootElement.GetProperty("userId").GetGuid());
+        Assert.True(body.RootElement.GetProperty("emailNotifications").GetBoolean());
+        Assert.False(body.RootElement.GetProperty("tradeAlerts").GetBoolean());
+        Assert.True(body.RootElement.GetProperty("marketingCommunications").GetBoolean());
+        Assert.True(body.RootElement.GetProperty("darkMode").GetBoolean());
+        Assert.Equal("CAD", body.RootElement.GetProperty("portfolioCurrency").GetString());
+        using var otherResult = await SendPreferencesAsync(fixture.Client, other.Token);
+        using var otherBody = JsonDocument.Parse(await otherResult.Content.ReadAsStringAsync());
+        Assert.Equal("USD", otherBody.RootElement.GetProperty("portfolioCurrency").GetString());
+        foreach (var key in new[] { "emailNotifications", "tradeAlerts", "marketingCommunications", "darkMode" })
+            Assert.False(otherBody.RootElement.GetProperty(key).GetBoolean());
+        using var profile = await GetWithTokenAsync(fixture.Client, account.Token);
+        using var profileBody = JsonDocument.Parse(await profile.Content.ReadAsStringAsync());
+        Assert.Equal("Original", profileBody.RootElement.GetProperty("displayName").GetString());
+        Assert.Equal("en", profileBody.RootElement.GetProperty("preferredLanguage").GetString());
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Exchange_rate_requires_a_session_and_returns_only_recent_verified_observations(bool recent)
+    {
+        var latest = DateOnly.FromDateTime(DateTime.UtcNow).AddDays(recent ? -1 : -8);
+        using var source = new ExchangeRateHandler(latest);
+        await using var fixture = await UserProfileFixture.CreateAsync(exchangeRateHandler: source);
+        const string url = "/api/portfolio/exchange-rate";
+        using var anonymous = await fixture.Client.GetAsync(url);
+        Assert.Equal(HttpStatusCode.Unauthorized, anonymous.StatusCode);
+        Assert.Equal(0, source.Requests);
+
+        var account = await CreateSignedInAccountAsync(fixture, "Original", "rates@example.com");
+        using var request = new HttpRequestMessage(HttpMethod.Get, url);
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", account.Token);
+        using var rate = await fixture.Client.SendAsync(request);
+        Assert.True(rate.Headers.CacheControl?.NoStore);
+        Assert.Equal(1, source.Requests);
+        if (!recent)
+        {
+            Assert.Equal(HttpStatusCode.ServiceUnavailable, rate.StatusCode);
+            Assert.Equal("exchange_rate_unavailable", await ErrorCodeAsync(rate));
+            return;
+        }
+
+        Assert.Equal(HttpStatusCode.OK, rate.StatusCode);
+        using var body = JsonDocument.Parse(await rate.Content.ReadAsStringAsync());
+        Assert.Equal("BankOfCanada", body.RootElement.GetProperty("source").GetString());
+        Assert.Equal("USD", body.RootElement.GetProperty("baseCurrency").GetString());
+        Assert.Equal("CAD", body.RootElement.GetProperty("currency").GetString());
+        Assert.Equal("1.4247", body.RootElement.GetProperty("rate").GetString());
+        Assert.Equal(latest.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), body.RootElement.GetProperty("observedOn").GetString());
+    }
+
+    private sealed class ExchangeRateHandler(DateOnly latest) : HttpMessageHandler
+    {
+        public int Requests { get; private set; }
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Requests++;
+            Assert.Equal("https://www.bankofcanada.ca/valet/observations/FXUSDCAD/json?recent=7", request.RequestUri?.AbsoluteUri);
+            var observations = new[] { Observation(latest, "1.4247"), Observation(latest.AddDays(-1), "1.4100"),
+                Observation(DateOnly.FromDateTime(DateTime.UtcNow).AddDays(2), "99"),
+                Observation(DateOnly.FromDateTime(DateTime.UtcNow), "0") };
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            { Content = Json(JsonSerializer.Serialize(new { observations })) });
+        }
+
+        private static object Observation(DateOnly date, string rate) => new
+        {
+            d = date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+            FXUSDCAD = new { v = rate }
+        };
+    }
+
+    private static async Task<HttpResponseMessage> SendPreferencesAsync(HttpClient client, string? token, string? json = null)
+    {
+        using var request = new HttpRequestMessage(json is null ? HttpMethod.Get : HttpMethod.Patch, "/api/profile/preferences");
+        if (token is not null) request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        if (json is not null) request.Content = Json(json);
+        return await client.SendAsync(request);
+    }
 
     [Fact]
     public async Task Profile_get_and_successful_puts_return_strong_rowversion_etags()
@@ -581,7 +704,8 @@ public sealed class UserProfileApiTests
         var token = new JwtSecurityToken(
             issuer: TestIssuer,
             audience: TestAudience,
-            claims: [new Claim(JwtRegisteredClaimNames.Sub, subject), new Claim("session_version", "0")],
+            claims: [new Claim(JwtRegisteredClaimNames.Sub, subject), new Claim("session_version", "0"),
+                new Claim(JwtRegisteredClaimNames.Jti, Guid.NewGuid().ToString("D"))],
             notBefore: issuedAtUtc.AddMinutes(-1).UtcDateTime,
             expires: issuedAtUtc.AddMinutes(30).UtcDateTime,
             signingCredentials: credentials);
@@ -604,7 +728,8 @@ public sealed class UserProfileApiTests
         public DateTimeOffset ExpectedUtcNow { get; } = expectedUtcNow;
         public IServiceScope CreateScope() => application.Services.CreateScope();
 
-        public static async Task<UserProfileFixture> CreateAsync(SaveChangesInterceptor? saveChangesInterceptor = null)
+        public static async Task<UserProfileFixture> CreateAsync(SaveChangesInterceptor? saveChangesInterceptor = null,
+            HttpMessageHandler? exchangeRateHandler = null)
         {
             var connection = new SqliteConnection("Data Source=:memory:");
             await connection.OpenAsync();
@@ -638,6 +763,9 @@ public sealed class UserProfileApiTests
                     services.AddScoped<StockLabDbContext, SqliteProfileDbContext>();
                     services.RemoveAll<TimeProvider>();
                     services.AddSingleton<TimeProvider>(clock);
+                    if (exchangeRateHandler is not null)
+                        services.AddHttpClient(BankOfCanadaExchangeRate.ClientName)
+                            .ConfigurePrimaryHttpMessageHandler(() => exchangeRateHandler);
                 });
             });
 

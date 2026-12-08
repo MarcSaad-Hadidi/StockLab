@@ -24,10 +24,13 @@ import { useOrderConfirmationFocus } from "./useOrderConfirmationFocus";
 import type { PortfolioApiError } from "../api/portfolioApi";
 import { StockDataPanel } from "./StockDataPanel";
 import { MarketDataProvenance } from '../components/market-data/MarketDataProvenance';
+import { PortfolioCurrencyNotice } from '../portfolio/PortfolioCurrencyNotice';
+import { usePortfolioDisplay } from '../portfolio/usePortfolioDisplay';
 import { useMarketRequest } from "./useMarketRequest";
 import {
   calculateTradeTotal,
   chartRanges,
+  formatQuotePrice,
   stockChartSeries,
   historyQuery,
   money,
@@ -136,6 +139,8 @@ function TradeTicket({
   onSubmit: (event: FormEvent<HTMLFormElement>) => void;
 }) {
   const { t, i18n } = useTranslation();
+  const cashDisplay = usePortfolioDisplay(cashCurrency ?? undefined);
+  const tradeDisplay = usePortfolioDisplay(details.currency ?? undefined);
   const formatCurrency = (value: number | string) =>
     money(value, details.currency, localeForLanguage(i18n.language), typeof value === "string" ? 12 : 4);
   const estimatedPrice = getTradeExecutionPrice(
@@ -262,6 +267,9 @@ function TradeTicket({
           </strong>
         </div>
       </div>
+      {details.currency === "USD" && tradeDisplay.currency === "CAD" && isPositiveAmount(estimatedPrice) &&
+        <div className="stock-cash-row"><span>{t("portfolioCurrency.tradeEquivalent")}</span>
+          <strong>{money(tradeDisplay.amount(estimatedTotal), tradeDisplay.currency, localeForLanguage(i18n.language), 12)}</strong></div>}
       <button
         className={`stock-trade-submit ${isBuy ? "stock-trade-submit-buy" : "stock-trade-submit-sell"}`}
         type="submit"
@@ -276,8 +284,9 @@ function TradeTicket({
       <div className="stock-cash-row" aria-busy={cashLoading}>
         <span>{t("stockDetails.availableCashPaper")}</span>
         <strong role={cashLoading ? "status" : undefined}>{cashLoading ? t("marketApi.loading")
-          : availableCash == null ? "—" : money(availableCash, cashCurrency, localeForLanguage(i18n.language), 12)}</strong>
+          : availableCash == null ? "—" : money(cashDisplay.amount(availableCash), cashDisplay.currency, localeForLanguage(i18n.language), 12)}</strong>
       </div>
+      {isAuthenticated && <PortfolioCurrencyNotice />}
       {cashError && <div className="stock-cash-feedback">
         <p className="stock-form-error" role="alert">{t(cashError.code === "unauthorized"
           ? "stockDetails.tradeErrors.unauthorized" : `portfolio.errors.${cashError.code}`)}</p>
@@ -463,31 +472,29 @@ export function StockDetailsPage({
   const loadNews = useCallback((signal: AbortSignal) => marketDataApi.news(symbol, signal), [symbol]);
   const news = useMarketRequest(`news:${symbol}`, loadNews, canTrade && activeTab === "news");
 
-  // For a closed market, 1D follows the latest observed session rather than an empty weekend.
-  const historyAnchorTime =
-    activeRange === "1D" && quote.data
-      ? Date.parse(quote.data.asOfUtc) + 60_000
-      : anchor.getTime();
   const loadHistory = useCallback(
     (signal: AbortSignal) =>
       marketDataApi.history(
         symbol,
-        historyQuery(activeRange, new Date(historyAnchorTime))!,
+        historyQuery(activeRange, anchor)!,
         signal,
         activeRange,
       ),
-    [symbol, activeRange, historyAnchorTime],
+    [symbol, activeRange, anchor],
   );
   const history = useMarketRequest(
     `history:${symbol}:${activeRange}`,
     loadHistory,
-    activeRange !== "1D" || !!quote.data,
+    true,
     300,
   );
+  const historyEmpty = history.error === "marketApi.noHistory" || history.data?.bars.length === 0;
+  const latestMinute = activeRange === "1D" ? history.data?.bars.at(-1)?.openTimeUtc : undefined;
   const metadata = marketDataApi.metadata(symbol);
   const companyName = quote.data?.name ?? metadata?.companyName ?? fundamentals.data?.name ?? symbol;
   const exchange = quote.data?.exchange ?? metadata?.exchange ?? fundamentals.data?.exchange;
   const currency = quote.data?.currency ?? metadata?.currency ?? history.data?.currency ?? fundamentals.data?.currency ?? null;
+  const tradeDisplay = usePortfolioDisplay(currency ?? undefined);
   const formatPrice = (value: number | string | null | undefined) =>
     money(typeof value === "string" ? normalizeOperand(value, 4) : value, currency, locale, 4);
   const details: StockDetails | null = canTrade && quote.data
@@ -689,7 +696,7 @@ export function StockDetailsPage({
               {quote.data && (
                 <>
                   <div className="stock-price-row">
-                    <strong>{formatPrice(quote.data.priceDecimal)}</strong>
+                    <strong>{formatQuotePrice(quote.data, locale)}</strong>
                     <span className={tone}>
                       {quote.data.change == null
                         ? "—"
@@ -794,23 +801,24 @@ export function StockDetailsPage({
                   </div>
                 </div>
                 <div className="stock-price-chart">
-                  <MarketRequestStatus {...history} loadingMessage="marketApi.loadingHistory" />
-                  {history.data && (history.data.bars.length ? (
+                  <MarketRequestStatus {...history} error={historyEmpty ? undefined : history.error} loadingMessage="marketApi.loadingHistory" />
+                  {history.data && history.data.bars.length > 0 && (
                     <StockHistoryChart
                       key={`${symbol}:${activeRange}`}
                       history={history.data}
                       range={activeRange}
                       locale={locale}
-                      currency={currency}
+                      currency={history.data.currency}
                       ariaLabel={t("stockDetails.historicalPriceChart", {
                         symbol,
                         range: activeRange,
                       })}
                       keyboardInstructions={t("stockDetails.chartKeyboardInstructions")}
                     />
-                  ) : <p role="status">{t("marketApi.noHistory")}</p>)}
+                  )}
+                  {historyEmpty && <p role="status">{t("marketApi.noHistory")}</p>}
                 </div>
-                {history.data && <MarketDataProvenance source={history.data.source} sourceOnly />}
+                {history.data && <MarketDataProvenance source={history.data.source} asOfUtc={latestMinute} sourceOnly={!latestMinute} />}
               </article>
               {canTrade && !showEnrichment && (
                 <button
@@ -931,7 +939,8 @@ export function StockDetailsPage({
                     <h2>{t("stockDetails.tabs.insights")}</h2>
                   </div>
                 </div>
-                <p className="stock-ai-copy">{t("stockPanels.priceFact", { price: formatPrice(quote.data?.priceDecimal), change: quote.data?.changePercent == null ? "—" : formatSignedPercent(quote.data.changePercent) })}</p>
+                <p className="stock-ai-copy">{t("stockPanels.priceFact", { price: formatQuotePrice(quote.data, locale), change: quote.data?.changePercent == null ? "—" : formatSignedPercent(quote.data.changePercent) })}</p>
+                {quote.data && <MarketDataProvenance {...quote.data} compact />}
                 <button className="stock-outline-button" type="button" onClick={() => setActiveTab("insights")}>{t("stockPanels.openInsights")}</button>
               </article>}
               {hasUncertainOrder && <p className="stock-form-error" role="alert">{t("stockDetails.submittedOrderUncertain")}</p>}
@@ -1048,7 +1057,12 @@ export function StockDetailsPage({
               <div><span>{t("common.quantity")}</span><strong>{pendingTrade.quantity}</strong></div>
               <div><span>{t("stockDetails.estimatedPrice")}</span><strong>{money(pendingTrade.estimatedPrice, currency, locale, 4)}</strong></div>
               <div><span>{t("stockDetails.estimatedTotal")}</span><strong>{money(pendingTrade.estimatedTotal, currency, locale, 12)}</strong></div>
+              {currency === "USD" && tradeDisplay.currency === "CAD" && <div>
+                <span>{t("portfolioCurrency.tradeEquivalent")}</span>
+                <strong>{money(tradeDisplay.amount(pendingTrade.estimatedTotal), tradeDisplay.currency, locale, 12)}</strong>
+              </div>}
             </div>
+            <PortfolioCurrencyNotice />
             {pendingTrade.outcomeUncertain && <p className="stock-form-error" role="alert">{t("stockDetails.submittedOutcomeUncertain")}</p>}
             {hasUncertainOrder && <p className="stock-form-error" role="alert">{t("stockDetails.submittedOrderUncertain")}</p>}
             {tradeError && <p className="stock-form-error" role="alert">{t(`stockDetails.tradeErrors.${tradeError}`)}</p>}

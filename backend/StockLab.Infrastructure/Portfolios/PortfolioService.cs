@@ -167,7 +167,8 @@ public sealed class PortfolioService(
             .ThenByDescending(row => row.Id)
             .Skip((page - 1) * query.PageSize).Take(query.PageSize)
             .Select(row => new PortfolioTransaction(row.Id, row.Side, row.Symbol,
-                row.Quantity, row.ExecutionPrice, row.TotalAmount, row.ExecutedAtUtc))
+                row.Quantity, row.ExecutionPrice, row.TotalAmount, row.ExecutedAtUtc,
+                row.QuoteSource, row.QuoteObservedAtUtc))
             .ToArrayAsync(cancellationToken);
         await readTransaction.CommitAsync(cancellationToken);
         return new TransactionHistory(items, page, query.PageSize, totalCount, portfolio.Currency, summary);
@@ -197,7 +198,9 @@ public sealed class PortfolioService(
                 transaction.Quantity,
                 transaction.ExecutionPrice,
                 transaction.TotalAmount,
-                transaction.ExecutedAtUtc))
+                transaction.ExecutedAtUtc,
+                transaction.QuoteSource,
+                transaction.QuoteObservedAtUtc))
             .ToArrayAsync(cancellationToken);
     }
 }

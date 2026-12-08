@@ -1,6 +1,7 @@
 import { getAuthorizationHeader } from '../auth/authStorage'
 import { handleUnauthorized } from '../auth/handleUnauthorized'
 import { isPositiveAmount, isNonNegativeAmount } from './decimalAmount'
+import { hasValidPersistedQuoteProvenance, type PersistedQuoteProvenance } from './marketDataApi'
 
 export type TradeSide = 'BUY' | 'SELL'
 export type TradeOrderType = 'market' | 'limit'
@@ -14,7 +15,7 @@ export type ExecuteTradeRequest = {
   limitPrice?: string
 }
 
-export type PaperTradeResponse = {
+export type PaperTradeResponse = PersistedQuoteProvenance & {
   transactionId: string
   orderId: string
   side: TradeSide
@@ -42,6 +43,9 @@ export type TradingApiErrorCode =
   | 'concurrency_conflict'
   | 'invalid_order'
   | 'limit_not_reached'
+  | 'stale_quote'
+  | 'market_closed'
+  | 'simulation_disabled'
   | 'rate_limited'
   | 'offline'
   | 'invalid_response'
@@ -50,8 +54,8 @@ export type TradingApiErrorCode =
 const knownCodes = new Set<TradingApiErrorCode>([
   'validation_error', 'unauthorized', 'portfolio_not_found', 'stock_not_found', 'unsupported_asset', 'currency_mismatch',
   'insufficient_cash', 'insufficient_holdings', 'duplicate_order',
-  'concurrency_conflict', 'invalid_order', 'limit_not_reached', 'rate_limited', 'offline',
-  'invalid_response', 'server_error',
+  'concurrency_conflict', 'invalid_order', 'limit_not_reached', 'stale_quote', 'market_closed', 'simulation_disabled',
+  'rate_limited', 'offline', 'invalid_response', 'server_error',
 ])
 
 export class TradingApiError extends Error {
@@ -86,6 +90,7 @@ function validResponse(value: unknown): value is PaperTradeResponse {
     && (value.averageCost === null || (isPositiveAmount(value.averageCost)))
     && string(value.executedAtUtc)
     && Number.isFinite(Date.parse(value.executedAtUtc))
+    && hasValidPersistedQuoteProvenance(value)
 }
 
 function codeFor(status: number, value: unknown): TradingApiErrorCode {
@@ -116,6 +121,9 @@ function messageFor(code: TradingApiErrorCode): string {
     concurrency_conflict: 'The portfolio changed while the order was executing.',
     invalid_order: 'The order could not be executed.',
     limit_not_reached: 'The current market price does not meet your limit price.',
+    stale_quote: 'A recent quote is required to execute this order. Try again when the quote updates.',
+    market_closed: 'The market is closed. Try again when it opens.',
+    simulation_disabled: 'Paper trading with simulated quotes is disabled.',
     rate_limited: 'Too many requests. Please try again shortly.',
     offline: 'StockLab is unreachable. Check that the backend is running.',
     invalid_response: 'The trading service returned an invalid response.',

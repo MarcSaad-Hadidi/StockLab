@@ -1,7 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { aiTraderApi, type AiTraderApi } from '../api/aiTraderApi'
-import { LogoAttribution } from '../market/StockLogo'
+import { CurrencyText } from '../components/CurrencyText'
 import { Sidebar } from '../components/layout/Sidebar'
 import { TopBar } from '../components/layout/TopBar'
 import { getTrendClass, getTrendIcon, getTrendTone, type TrendTone } from '../components/trend/trend'
@@ -23,7 +23,7 @@ function Icon({ name, size = 18 }: { name: IconName; size?: number }) {
 }
 function MetricCard({ label, value, change, tone, trend = 'neutral' }: { label: string; value: string; change?: string; tone: string; trend?: TrendTone }) {
   const trendIcon = getTrendIcon(trend)
-  return <article className={`metric-card metric-${tone}`}><span className="metric-label">{label}</span><strong title={value}>{value}</strong>{change && <small className={`metric-change ${getTrendClass(trend)}`}>{trendIcon && <Icon name={trendIcon} size={13} />} {change}</small>}</article>
+  return <article className={`metric-card metric-${tone}`}><span className="metric-label">{label}</span><strong title={value}><CurrencyText value={value} /></strong>{change && <small className={`metric-change ${getTrendClass(trend)}`}>{trendIcon && <Icon name={trendIcon} size={13} />} {change}</small>}</article>
 }
 function OverviewMetrics({ resources, retry }: AiTraderDataState) {
   const { t, i18n } = useTranslation()
@@ -53,7 +53,7 @@ function TabContent({ data, activeTab, setActiveTab, range, setRange, selectDeta
   return <><OverviewMetrics {...data} />{chart}
     <div className="overview-grid overview-grid-top">
       <section className="panel positions-panel"><PanelHeading title={data.resources.positions.data ? t('aiTrader.openPositions', { count: data.resources.positions.data.length }) : t('aiTrader.positions')} subtitle={t('aiTrader.currentBotHoldings')} action={t('common.viewAll')} onAction={() => setActiveTab('Positions')} /><PositionTable {...props} compact />
-        {performance && <span className="panel-footnote">{t('aiTrader.totalUnrealizedPnl')} <strong>{formatSignedCurrency(performance.unrealizedPnL, i18n.language, 2, performance.currency)}</strong></span>}</section>
+        {performance && <span className="panel-footnote">{t('aiTrader.totalUnrealizedPnl')} <strong><CurrencyText value={formatSignedCurrency(performance.unrealizedPnL, i18n.language, 2, performance.currency)} /></strong></span>}</section>
       <section className="panel decisions-panel"><PanelHeading title={t('aiTrader.currentDecisions')} subtitle={t('aiTrader.latestModelSignals')} action={t('common.viewAll')} onAction={() => setActiveTab('Decisions')} /><DecisionTable {...props} selectDetail={selectDetail} compact /></section>
       <section className="panel rejected-panel"><PanelHeading title={t('aiTrader.rejectedDecisionsRisk')} subtitle={t('aiTrader.signalsBlockedBySafeguards')} action={t('common.viewAll')} onAction={() => setActiveTab('Decisions')} /><RejectedTable {...props} compact /></section>
     </div>
@@ -82,5 +82,5 @@ export default function AITraderPage({ api = aiTraderApi }: { api?: AiTraderApi 
       <div id="ai-tab-content" role="tabpanel" aria-labelledby={`ai-tab-${activeTab}`}><TabContent data={data} activeTab={activeTab} setActiveTab={changeTab} range={range} setRange={setRange} selectDetail={setSelection} />
         {selection && data.resources.performance.status !== 'unauthorized' && <DetailPanel selection={selection} api={api} close={() => setSelection(null)} selectDetail={setSelection} rejectSession={data.rejectSession} />}</div>
       <p className="simulation-note"><Icon name="activity" size={13} /> {t('aiTrader.simulationNote')}</p>
-    </div><LogoAttribution /></main></div>
+    </div></main></div>
 }

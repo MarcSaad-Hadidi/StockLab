@@ -346,6 +346,36 @@ test('profile identity edits preserve the confirmation when account and token ar
   } finally { await view.close() }
 })
 
+for (const [code, english, french] of [
+  ['stale_quote', /recent quote/, /cours récent/],
+  ['market_closed', /market is closed/, /marché est fermé/],
+  ['simulation_disabled', /simulated quotes/, /cours simulés/],
+] as const) {
+  test(`shows a definite ${code} rejection in both languages and retries the same order`, async t => {
+    let attempts = 0
+    const view = await mount(t, async request => ++attempts === 1
+      ? Response.json({ error: code }, { status: 422 }) : result(request.order))
+    try {
+      const observedAt = '2026-10-04T12:00:00Z'
+      assert.ok(view.container.querySelector(`[data-market-provenance] time[datetime="${observedAt}"]`))
+      await view.prepare()
+      await act(async () => view.confirm().click())
+      assert.match(view.dialog()!.querySelector('[role="alert"]')!.textContent!, english)
+      assert.equal(view.dialog()!.querySelectorAll('[role="alert"]').length, 1)
+      assert.equal(view.confirm().textContent, 'Retry same order')
+      assert.ok(view.container.querySelector(`[data-market-provenance] time[datetime="${observedAt}"]`))
+
+      await act(async () => { await i18n.changeLanguage('fr') })
+      assert.match(view.dialog()!.querySelector('[role="alert"]')!.textContent!, french)
+      assert.equal(view.confirm().textContent, 'Réessayer le même ordre')
+      await act(async () => view.confirm().click())
+      assert.equal(view.dialog(), null)
+      assert.equal(view.sent.length, 2)
+      assert.deepEqual(view.sent[1].order, view.sent[0].order)
+    } finally { await view.close(); await i18n.changeLanguage('en') }
+  })
+}
+
 for (const [language, code, field, editLabel] of [
   ['en', 'insufficient_cash', 'quantity', 'Edit order'],
   ['fr', 'limit_not_reached', 'limit-price', 'Modifier l’ordre'],

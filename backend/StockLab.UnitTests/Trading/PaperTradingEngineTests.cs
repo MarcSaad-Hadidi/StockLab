@@ -3,8 +3,10 @@ using System.Globalization;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
+using StockLab.Application.DTOs.MarketData;
 using StockLab.Application.DTOs.Trading;
 using StockLab.Application.Exceptions;
+using StockLab.Application.Trading;
 using StockLab.Domain.Entities;
 using StockLab.Infrastructure.MarketData;
 using StockLab.Infrastructure.Persistence;
@@ -36,7 +38,7 @@ public sealed class PaperTradingEngineTests
             for (var remaining = quantity; remaining > 0; remaining -= size)
             {
                 var result = await engine.ExecuteAsync(fixture.UserId, fixture.PortfolioId,
-                    new PaperTradeRequest(Guid.NewGuid(), side, "AAPL:NASDAQ", Math.Min(size, remaining), price));
+                    CreateOrder(Guid.NewGuid(), side, "AAPL:NASDAQ", Math.Min(size, remaining), price));
                 Assert.Equal(100m, result.CashBalance + result.HoldingQuantity * price);
                 var portfolio = await fixture.Context.Portfolios.AsNoTracking().Include(row => row.Holdings).SingleAsync();
                 Assert.Equal(100m, portfolio.CashBalance + portfolio.Holdings.Sum(row => row.Quantity * price));
@@ -57,11 +59,11 @@ public sealed class PaperTradingEngineTests
         string quantityText, string priceText, string amountText, string balanceText)
     {
         await using var fixture = await TradingFixture.CreateAsync(initialCapital: 100m);
-        var request = new PaperTradeRequest(Guid.NewGuid(), "BUY", "AAPL:NASDAQ",
+        var request = CreateOrder(Guid.NewGuid(), "BUY", "AAPL:NASDAQ",
             decimal.Parse(quantityText, CultureInfo.InvariantCulture), decimal.Parse(priceText, CultureInfo.InvariantCulture));
         var engine = fixture.CreateEngine();
         var result = await engine.ExecuteAsync(fixture.UserId, fixture.PortfolioId, request);
-        var replay = await engine.ExecuteAsync(fixture.UserId, fixture.PortfolioId, request with { ExecutionPrice = 2m });
+        var replay = await engine.ExecuteAsync(fixture.UserId, fixture.PortfolioId, request with { Quote = request.Quote with { Price = 2m } });
         var stored = Assert.Single(await fixture.Context.Transactions.AsNoTracking().ToListAsync());
         var expectedAmount = decimal.Parse(amountText, CultureInfo.InvariantCulture);
         var expectedBalance = decimal.Parse(balanceText, CultureInfo.InvariantCulture);
@@ -81,7 +83,7 @@ public sealed class PaperTradingEngineTests
         await using var fixture = await TradingFixture.CreateAsync(initialCapital: 0.0001m);
         var error = await Assert.ThrowsAsync<PaperTradingException>(() => fixture.CreateEngine().ExecuteAsync(
             fixture.UserId, fixture.PortfolioId,
-            new PaperTradeRequest(Guid.NewGuid(), "BUY", "AAPL:NASDAQ", 0.00000051m, 200m)));
+            CreateOrder(Guid.NewGuid(), "BUY", "AAPL:NASDAQ", 0.00000051m, 200m)));
         Assert.Equal(PaperTradingFailure.InsufficientCash, error.Category);
         Assert.Empty(await fixture.Context.Transactions.AsNoTracking().ToListAsync());
         Assert.Empty(await fixture.Context.Holdings.AsNoTracking().ToListAsync());
@@ -96,7 +98,7 @@ public sealed class PaperTradingEngineTests
         await fixture.AddHoldingAsync("AAPL:NASDAQ", 1m, 1000m);
         var error = await Assert.ThrowsAsync<PaperTradingException>(() => fixture.CreateEngine().ExecuteAsync(
             fixture.UserId, fixture.PortfolioId,
-            new PaperTradeRequest(Guid.NewGuid(), "SELL", "AAPL:NASDAQ", 0.00000011m, 1000m)));
+            CreateOrder(Guid.NewGuid(), "SELL", "AAPL:NASDAQ", 0.00000011m, 1000m)));
         Assert.Equal(PaperTradingFailure.InvalidOrder, error.Category);
         Assert.Empty(await fixture.Context.Transactions.AsNoTracking().ToListAsync());
         Assert.Equal(1m, (await fixture.Context.Holdings.AsNoTracking().SingleAsync()).Quantity);
@@ -156,7 +158,7 @@ public sealed class PaperTradingEngineTests
             throw failure;
         };
         var engine = fixture.CreateEngine();
-        var request = new PaperTradeRequest(Guid.NewGuid(), "SELL", "AAPL:NASDAQ", 1m, 200m);
+        var request = CreateOrder(Guid.NewGuid(), "SELL", "AAPL:NASDAQ", 1m, 200m);
         var error = await Record.ExceptionAsync(() => engine.ExecuteAsync(
             fixture.UserId, fixture.PortfolioId, request, cancellation.Token));
         Assert.Same(failure, error);
@@ -184,7 +186,7 @@ public sealed class PaperTradingEngineTests
         Assert.Equal(100_200m, result.CashBalance);
         Assert.Single(await fixture.Context.Holdings.AsNoTracking().ToListAsync());
         var oldReplay = await engine.ExecuteAsync(fixture.UserId, fixture.PortfolioId,
-            new PaperTradeRequest(oldOrderId, "BUY", "AAPL", 3m, 150m));
+            CreateOrder(oldOrderId, "BUY", "AAPL", 3m, 150m));
         Assert.Equal(result.HoldingQuantity, oldReplay.HoldingQuantity);
         Assert.Equal(result.CashBalance, oldReplay.CashBalance);
         Assert.Equal(2, await fixture.Context.Transactions.CountAsync());
@@ -201,7 +203,7 @@ public sealed class PaperTradingEngineTests
         await fixture.AddHoldingAsync("AAPL", legacyQuantity, 150m);
         await fixture.AddHoldingAsync("AAPL:NASDAQ", 2m, 250m);
         var oldOrderId = await fixture.AddLegacyTransactionAsync();
-        var request = new PaperTradeRequest(Guid.NewGuid(),
+        var request = CreateOrder(Guid.NewGuid(),
             scenario == "insufficient_holdings" ? "SELL" : "BUY", "AAPL:NASDAQ",
             scenario == "insufficient_holdings" ? 6m : 1m, 200m);
         var error = await Assert.ThrowsAsync<PaperTradingException>(() => fixture.CreateEngine()
@@ -234,7 +236,7 @@ public sealed class PaperTradingEngineTests
         await using var fixture = await TradingFixture.CreateAsync();
         await fixture.AddHoldingAsync("AAPL", maxQuantity - 1m, 100m);
         var engine = fixture.CreateEngine();
-        var request = new PaperTradeRequest(Guid.NewGuid(), "BUY", "AAPL", quantity, 100m);
+        var request = CreateOrder(Guid.NewGuid(), "BUY", "AAPL", quantity, 100m);
         var saveAttempted = false;
         fixture.ContextFactory.ConfigureNextContext = context => context.BeforeSave = () => saveAttempted = true;
 
@@ -278,7 +280,7 @@ public sealed class PaperTradingEngineTests
         await using var fixture = await TradingFixture.CreateAsync(initialCapital: maxMoney - 1m);
         await fixture.AddHoldingAsync("AAPL", 2m, 100m);
         var engine = fixture.CreateEngine();
-        var request = new PaperTradeRequest(Guid.NewGuid(), "SELL", "AAPL", 1m, price);
+        var request = CreateOrder(Guid.NewGuid(), "SELL", "AAPL", 1m, price);
         var saveAttempted = false;
         fixture.ContextFactory.ConfigureNextContext = context => context.BeforeSave = () => saveAttempted = true;
 
@@ -294,12 +296,12 @@ public sealed class PaperTradingEngineTests
             Assert.Equal(100m, unchangedHolding.AverageCost);
             Assert.Equal(TradingFixture.FixedUtcNow, unchangedHolding.UpdatedAtUtc);
             Assert.Empty(await fixture.Context.Transactions.ToListAsync());
-            request = request with { ExecutionPrice = 1m };
+            request = request with { Quote = request.Quote with { Price = 1m } };
         }
 
         var result = await engine.ExecuteAsync(fixture.UserId, fixture.PortfolioId, request);
         var retry = await engine.ExecuteAsync(fixture.UserId, fixture.PortfolioId, request);
-        Assert.Equal(maxMoney - 1m + request.ExecutionPrice, result.CashBalance);
+        Assert.Equal(maxMoney - 1m + request.Quote.Price, result.CashBalance);
         Assert.Equal(1m, result.HoldingQuantity);
         Assert.Equal(result.TransactionId, retry.TransactionId);
         Assert.Equal(result.CashBalance, await fixture.Context.Portfolios.Select(row => row.CashBalance).SingleAsync());
@@ -314,7 +316,7 @@ public sealed class PaperTradingEngineTests
         var engine = fixture.CreateEngine();
 
         var result = await engine.ExecuteAsync(fixture.UserId, fixture.PortfolioId,
-            new PaperTradeRequest(Guid.NewGuid(), "BUY", " aapl ", 10m, 125m));
+            CreateOrder(Guid.NewGuid(), "BUY", " aapl ", 10m, 125m));
 
         Assert.Equal("BUY", result.Side);
         Assert.Equal("AAPL", result.Symbol);
@@ -338,7 +340,7 @@ public sealed class PaperTradingEngineTests
         var engine = fixture.CreateEngine();
 
         var error = await Assert.ThrowsAsync<PaperTradingException>(() => engine.ExecuteAsync(
-            fixture.UserId, fixture.PortfolioId, new PaperTradeRequest(Guid.NewGuid(), "BUY", "AAPL", 11m, 100m)));
+            fixture.UserId, fixture.PortfolioId, CreateOrder(Guid.NewGuid(), "BUY", "AAPL", 11m, 100m)));
 
         Assert.Equal(PaperTradingFailure.InsufficientCash, error.Category);
         var portfolio = await fixture.Context.Portfolios.AsNoTracking()
@@ -356,7 +358,7 @@ public sealed class PaperTradingEngineTests
         var engine = fixture.CreateEngine();
 
         var result = await engine.ExecuteAsync(fixture.UserId, fixture.PortfolioId,
-            new PaperTradeRequest(Guid.NewGuid(), "SELL", "MSFT", 10m, 240m));
+            CreateOrder(Guid.NewGuid(), "SELL", "MSFT", 10m, 240m));
 
         Assert.Equal("SELL", result.Side);
         Assert.Equal(102_400m, result.CashBalance);
@@ -374,7 +376,7 @@ public sealed class PaperTradingEngineTests
         var engine = fixture.CreateEngine();
 
         var error = await Assert.ThrowsAsync<PaperTradingException>(() => engine.ExecuteAsync(
-            fixture.UserId, fixture.PortfolioId, new PaperTradeRequest(Guid.NewGuid(), "SELL", "NVDA", 2.01m, 110m)));
+            fixture.UserId, fixture.PortfolioId, CreateOrder(Guid.NewGuid(), "SELL", "NVDA", 2.01m, 110m)));
 
         Assert.Equal(PaperTradingFailure.InsufficientHoldings, error.Category);
         var holding = await fixture.Context.Holdings.AsNoTracking().SingleAsync();
@@ -390,9 +392,9 @@ public sealed class PaperTradingEngineTests
         var engine = fixture.CreateEngine();
 
         await engine.ExecuteAsync(fixture.UserId, fixture.PortfolioId,
-            new PaperTradeRequest(Guid.NewGuid(), "BUY", "AAPL", 10m, 100m));
+            CreateOrder(Guid.NewGuid(), "BUY", "AAPL", 10m, 100m));
         var result = await engine.ExecuteAsync(fixture.UserId, fixture.PortfolioId,
-            new PaperTradeRequest(Guid.NewGuid(), "BUY", "AAPL", 5m, 130m));
+            CreateOrder(Guid.NewGuid(), "BUY", "AAPL", 5m, 130m));
 
         Assert.Equal(15m, result.HoldingQuantity);
         Assert.Equal(110m, result.AverageCost!.Value);
@@ -409,12 +411,12 @@ public sealed class PaperTradingEngineTests
         await using var fixture = await TradingFixture.CreateAsync();
         var engine = fixture.CreateEngine();
         var orderId = Guid.NewGuid();
-        var request = new PaperTradeRequest(orderId, "BUY", "AAPL", 2m, 100m);
+        var request = CreateOrder(orderId, "BUY", "AAPL", 2m, 100m);
 
         var first = await engine.ExecuteAsync(fixture.UserId, fixture.PortfolioId, request);
         var retry = await engine.ExecuteAsync(fixture.UserId, fixture.PortfolioId, request);
         var priceChangedRetry = await engine.ExecuteAsync(
-            fixture.UserId, fixture.PortfolioId, request with { ExecutionPrice = 110m });
+            fixture.UserId, fixture.PortfolioId, request with { Quote = request.Quote with { Price = 110m } });
 
         Assert.Equal(first.TransactionId, retry.TransactionId);
         Assert.Equal(first.TransactionId, priceChangedRetry.TransactionId);
@@ -484,7 +486,7 @@ public sealed class PaperTradingEngineTests
         };
 
         var result = await fixture.CreateEngine().ExecuteAsync(fixture.UserId, fixture.PortfolioId,
-            new PaperTradeRequest(orderId, side, " aapl ", 2m, 100m));
+            CreateOrder(orderId, side, " aapl ", 2m, 100m));
 
         Assert.Equal(transactionId, result.TransactionId);
         Assert.Equal((decimal)expectedCash, result.CashBalance);
@@ -547,7 +549,7 @@ public sealed class PaperTradingEngineTests
             context.HideTransactions = true;
             context.SaveFailure = saveFailure;
         };
-        var request = new PaperTradeRequest(orderId, "BUY", "AAPL", changedPayload ? 3m : 2m, 100m);
+        var request = CreateOrder(orderId, "BUY", "AAPL", changedPayload ? 3m : 2m, 100m);
         if (changedPayload)
         {
             var error = await Assert.ThrowsAsync<PaperTradingException>(() => fixture.CreateEngine().ExecuteAsync(
@@ -576,7 +578,7 @@ public sealed class PaperTradingEngineTests
         await fixture.AddHoldingAsync("AAPL", 5m, 80m);
         fixture.ContextFactory.ConfigureNextContext = context => context.SaveFailure = saveFailure;
         var engine = fixture.CreateEngine();
-        var failedOrder = new PaperTradeRequest(Guid.NewGuid(), "BUY", "AAPL", 2m, 100m);
+        var failedOrder = CreateOrder(Guid.NewGuid(), "BUY", "AAPL", 2m, 100m);
 
         var error = await Record.ExceptionAsync(() => engine.ExecuteAsync(
             fixture.UserId, fixture.PortfolioId, failedOrder));
@@ -647,7 +649,7 @@ public sealed class PaperTradingEngineTests
             fixture.ContextFactory.ConfigureNextContext = context => context.BeforeSave = FailExecution;
         }
 
-        var failedOrder = new PaperTradeRequest(Guid.NewGuid(), side, "AAPL", 2m, 100m);
+        var failedOrder = CreateOrder(Guid.NewGuid(), side, "AAPL", 2m, 100m);
         var error = await Record.ExceptionAsync(() => engine.ExecuteAsync(
             fixture.UserId, fixture.PortfolioId, failedOrder, cancellation.Token));
 
@@ -660,7 +662,7 @@ public sealed class PaperTradingEngineTests
         Assert.Empty(await fixture.Context.Transactions.AsNoTracking().ToListAsync());
 
         // Reuse the engine; each execution must start from the committed database state.
-        var nextOrder = new PaperTradeRequest(Guid.NewGuid(), "BUY", "AAPL", 1m, 120m);
+        var nextOrder = CreateOrder(Guid.NewGuid(), "BUY", "AAPL", 1m, 120m);
         var result = await engine.ExecuteAsync(fixture.UserId, fixture.PortfolioId, nextOrder);
         var expectedAverageCost = decimal.Round(
             (initialQuantity * 80m + 120m) / (initialQuantity + 1), 4, MidpointRounding.AwayFromZero);
@@ -702,7 +704,7 @@ public sealed class PaperTradingEngineTests
         fixture.Context.Watchlists.Add(removedWatchlist);
         await fixture.Context.SaveChangesAsync();
 
-        var order = new PaperTradeRequest(Guid.NewGuid(), "BUY", "AAPL", 2m, 100m);
+        var order = CreateOrder(Guid.NewGuid(), "BUY", "AAPL", 2m, 100m);
         if (outcome == TradeOutcome.DuplicateOrder)
         {
             await engine.ExecuteAsync(fixture.UserId, fixture.PortfolioId, order);
@@ -804,7 +806,7 @@ public sealed class PaperTradingEngineTests
         await fixture.Context.SaveChangesAsync();
 
         var engine = fixture.CreateEngine();
-        var request = new PaperTradeRequest(Guid.NewGuid(), side, "AAPL", 2m, 100m);
+        var request = CreateOrder(Guid.NewGuid(), side, "AAPL", 2m, 100m);
         if (retryKind > 0)
         {
             await engine.ExecuteAsync(fixture.UserId, fixture.PortfolioId, request);
@@ -839,7 +841,7 @@ public sealed class PaperTradingEngineTests
 
         await Assert.ThrowsAsync<ArgumentException>(() => fixture.CreateEngine().ExecuteAsync(
             Guid.Empty, fixture.PortfolioId,
-            new PaperTradeRequest(Guid.NewGuid(), "BUY", "AAPL", 2m, 100m)));
+            CreateOrder(Guid.NewGuid(), "BUY", "AAPL", 2m, 100m)));
 
         Assert.Equal(100_000m, await fixture.Context.Portfolios.Select(row => row.CashBalance).SingleAsync());
         Assert.Empty(await fixture.Context.Holdings.ToListAsync());
@@ -853,7 +855,7 @@ public sealed class PaperTradingEngineTests
 
         var error = await Assert.ThrowsAsync<PaperTradingException>(() => fixture.CreateEngine().ExecuteAsync(
             fixture.UserId, Guid.NewGuid(),
-            new PaperTradeRequest(Guid.NewGuid(), "BUY", "AAPL", 2m, 100m)));
+            CreateOrder(Guid.NewGuid(), "BUY", "AAPL", 2m, 100m)));
 
         Assert.Equal(PaperTradingFailure.PortfolioNotFound, error.Category);
         Assert.Empty(await fixture.Context.Transactions.ToListAsync());
@@ -926,7 +928,8 @@ public sealed class PaperTradingEngineTests
         }
 
         public PaperTradingEngine CreateEngine() => new(
-            ContextFactory, new FixedTimeProvider(FixedUtcNow), new MockMarketDataProvider());
+            ContextFactory, new FixedTimeProvider(FixedUtcNow), new MockMarketDataProvider(),
+            new MarketQuoteFreshnessPolicy());
 
         public async Task<Guid> AddLegacyTransactionAsync()
         {
@@ -1117,4 +1120,10 @@ public sealed class PaperTradingEngineTests
     {
         public override DateTimeOffset GetUtcNow() => new(utcNow, TimeSpan.Zero);
     }
+    private static PaperTradeRequest CreateOrder(Guid orderId, string side, string symbol, decimal quantity, decimal price) =>
+        new(orderId, side, symbol, quantity,
+            new StockQuote(symbol, "USD", price, null, null, null, TradingFixture.FixedUtcNow, IsMarketOpen: true)
+            {
+                Source = QuoteSource.TwelveData
+            });
 }

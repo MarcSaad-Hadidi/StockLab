@@ -3,7 +3,10 @@ using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Migrations;
+using StockLab.Application.DTOs.MarketData;
 using StockLab.Application.DTOs.Trading;
+using StockLab.Application.Exceptions;
+using StockLab.Application.Trading;
 using StockLab.Domain.Entities;
 using StockLab.Infrastructure.MarketData;
 using StockLab.Infrastructure.Persistence;
@@ -30,14 +33,15 @@ public sealed class PaperTradingPrecisionSqlServerTests
         var price = decimal.Parse(priceText, CultureInfo.InvariantCulture);
         var sellSize = decimal.Parse(sellSizeText, CultureInfo.InvariantCulture);
         var expectedAmount = decimal.Parse(amountText, CultureInfo.InvariantCulture);
-        var engine = new PaperTradingEngine(fixture, TimeProvider.System, new MockMarketDataProvider());
-        var buyRequest = new PaperTradeRequest(Guid.NewGuid(), "BUY", "AAPL:NASDAQ", quantity, price);
+        var engine = new PaperTradingEngine(fixture, TimeProvider.System, new MockMarketDataProvider(),
+            new MarketQuoteFreshnessPolicy());
+        var buyRequest = CreateOrder(Guid.NewGuid(), "BUY", "AAPL:NASDAQ", quantity, price);
         var bought = await engine.ExecuteAsync(fixture.UserId, fixture.PortfolioId, buyRequest);
         Assert.Equal(expectedAmount, bought.TotalAmount);
         Assert.Equal(InitialCapital - expectedAmount, bought.CashBalance);
 
         var buyReplay = await engine.ExecuteAsync(fixture.UserId, fixture.PortfolioId,
-            buyRequest with { ExecutionPrice = 1m });
+            buyRequest with { Quote = buyRequest.Quote with { Price = 1m } });
         Assert.Equal(bought, buyReplay);
         await using (var db = fixture.CreateDbContext())
         {
@@ -47,7 +51,7 @@ public sealed class PaperTradingPrecisionSqlServerTests
 
         for (var remaining = quantity; remaining > 0m; remaining -= sellSize)
         {
-            var request = new PaperTradeRequest(Guid.NewGuid(), "SELL", "AAPL:NASDAQ", sellSize, price);
+            var request = CreateOrder(Guid.NewGuid(), "SELL", "AAPL:NASDAQ", sellSize, price);
             var sold = await engine.ExecuteAsync(fixture.UserId, fixture.PortfolioId, request);
             Assert.Equal(InitialCapital, sold.CashBalance + sold.HoldingQuantity * price);
             Assert.Equal(sold, await engine.ExecuteAsync(fixture.UserId, fixture.PortfolioId, request));
@@ -66,19 +70,43 @@ public sealed class PaperTradingPrecisionSqlServerTests
     }
 
     [LocalDbFact]
+    public async Task Concurrent_stale_sales_preserve_cash_position_and_ledger()
+    {
+        await using var fixture = await SqlFixture.CreateAsync();
+        var engine = new PaperTradingEngine(fixture, TimeProvider.System, new MockMarketDataProvider(),
+            new MarketQuoteFreshnessPolicy());
+        var buy = CreateOrder(Guid.NewGuid(), "BUY", "AAPL:NASDAQ", 2m, 100m);
+        var bought = await engine.ExecuteAsync(fixture.UserId, fixture.PortfolioId, buy);
+        var sell = CreateOrder(Guid.NewGuid(), "SELL", "AAPL:NASDAQ", 1m, 110m);
+        sell = sell with { Quote = sell.Quote with { AsOfUtc = sell.Quote.AsOfUtc.AddMinutes(-30) } };
+
+        var rejections = await Task.WhenAll(
+            Assert.ThrowsAsync<PaperTradingException>(() => engine.ExecuteAsync(fixture.UserId, fixture.PortfolioId, sell)),
+            Assert.ThrowsAsync<PaperTradingException>(() => engine.ExecuteAsync(fixture.UserId, fixture.PortfolioId, sell)));
+        Assert.All(rejections, error => Assert.Equal(PaperTradingFailure.StaleQuote, error.Category));
+
+        await using var verifier = fixture.CreateDbContext();
+        Assert.Equal(bought.CashBalance, (await verifier.Portfolios.SingleAsync()).CashBalance);
+        Assert.Equal(bought.HoldingQuantity, (await verifier.Holdings.SingleAsync()).Quantity);
+        var recorded = await verifier.Transactions.SingleAsync();
+        Assert.Equal(bought.TransactionId, recorded.Id);
+        Assert.Equal("TwelveData", recorded.QuoteSource);
+        Assert.Equal(buy.Quote.AsOfUtc, recorded.QuoteObservedAtUtc);
+    }
+
+    [LocalDbFact]
     public async Task Precision_migration_preserves_existing_cash_and_transaction_amounts()
     {
         await using var fixture = await SqlFixture.CreateAsync(previousSchema: true);
         var orderId = Guid.NewGuid();
         await using (var db = fixture.CreateDbContext())
         {
-            db.Transactions.Add(new Transaction
-            {
-                Id = Guid.NewGuid(), PortfolioId = fixture.PortfolioId, OrderId = orderId,
-                Side = "BUY", Symbol = "AAPL:NASDAQ", Quantity = 1m, ExecutionPrice = 1.2345m,
-                TotalAmount = 1.2345m, ExecutedAtUtc = DateTime.UtcNow
-            });
-            await db.SaveChangesAsync();
+            await db.Database.ExecuteSqlInterpolatedAsync($"""
+                INSERT INTO Transactions
+                    (Id, PortfolioId, OrderId, Side, Symbol, Quantity, ExecutionPrice, TotalAmount, ExecutedAtUtc)
+                VALUES ({Guid.NewGuid()}, {fixture.PortfolioId}, {orderId}, 'BUY', N'AAPL:NASDAQ',
+                    1, 1.2345, 1.2345, {DateTime.UtcNow})
+                """);
             await db.Database.MigrateAsync();
         }
 
@@ -87,6 +115,8 @@ public sealed class PaperTradingPrecisionSqlServerTests
         var transaction = await verifier.Transactions.SingleAsync();
         Assert.Equal(orderId, transaction.OrderId);
         Assert.Equal(1.2345m, transaction.TotalAmount);
+        Assert.Null(transaction.QuoteSource);
+        Assert.Null(transaction.QuoteObservedAtUtc);
         Assert.False(verifier.Database.HasPendingModelChanges());
     }
 
@@ -98,11 +128,13 @@ public sealed class PaperTradingPrecisionSqlServerTests
         string quantityText, string priceText, bool blocked)
     {
         await using var fixture = await SqlFixture.CreateAsync();
-        var engine = new PaperTradingEngine(fixture, TimeProvider.System, new MockMarketDataProvider());
-        var request = new PaperTradeRequest(Guid.NewGuid(), "BUY", "AAPL:NASDAQ",
+        var engine = new PaperTradingEngine(fixture, TimeProvider.System, new MockMarketDataProvider(),
+            new MarketQuoteFreshnessPolicy());
+        var request = CreateOrder(Guid.NewGuid(), "BUY", "AAPL:NASDAQ",
             decimal.Parse(quantityText, CultureInfo.InvariantCulture), decimal.Parse(priceText, CultureInfo.InvariantCulture));
         var bought = await engine.ExecuteAsync(fixture.UserId, fixture.PortfolioId, request);
         await using var db = fixture.CreateDbContext();
+        await db.GetService<IMigrator>().MigrateAsync(PrecisionMigration);
         var originalVersion = (await db.Portfolios.AsNoTracking().SingleAsync()).Version;
 
         if (blocked)
@@ -113,7 +145,7 @@ public sealed class PaperTradingPrecisionSqlServerTests
             Assert.Equal(PreviousMigration, (await db.Database.GetAppliedMigrationsAsync()).Last());
         }
 
-        var stored = Assert.Single(await db.Transactions.AsNoTracking().ToListAsync());
+        var stored = await db.Transactions.Select(row => new { row.Id, row.TotalAmount }).SingleAsync();
         Assert.Equal(bought.TransactionId, stored.Id);
         Assert.Equal(bought.TotalAmount, stored.TotalAmount);
         var portfolio = await db.Portfolios.AsNoTracking().SingleAsync();
@@ -123,13 +155,14 @@ public sealed class PaperTradingPrecisionSqlServerTests
 
         await db.Database.MigrateAsync();
         await AssertMoneyColumnScaleAsync(db, 12);
-        Assert.Equal(bought, await engine.ExecuteAsync(fixture.UserId, fixture.PortfolioId, request));
+        Assert.Equal(bought with { QuoteSource = null, QuoteObservedAtUtc = null },
+            await engine.ExecuteAsync(fixture.UserId, fixture.PortfolioId, request));
         Assert.Single(await db.Transactions.AsNoTracking().ToListAsync());
         if (blocked)
         {
             // A refused downgrade must release its locks and leave the current engine usable.
             var next = await engine.ExecuteAsync(fixture.UserId, fixture.PortfolioId,
-                new PaperTradeRequest(Guid.NewGuid(), "BUY", "MSFT:NASDAQ", 1m, 10m));
+                CreateOrder(Guid.NewGuid(), "BUY", "MSFT:NASDAQ", 1m, 10m));
             Assert.Equal(bought.CashBalance - 10m, next.CashBalance);
             Assert.Equal(2, await db.Transactions.CountAsync());
         }
@@ -142,6 +175,7 @@ public sealed class PaperTradingPrecisionSqlServerTests
     {
         await using var fixture = await SqlFixture.CreateAsync();
         await using var db = fixture.CreateDbContext();
+        await db.GetService<IMigrator>().MigrateAsync(PrecisionMigration);
         var cash = decimal.Parse(cashText, CultureInfo.InvariantCulture);
         var portfolio = await db.Portfolios.SingleAsync();
         portfolio.CashBalance = cash;
@@ -150,7 +184,7 @@ public sealed class PaperTradingPrecisionSqlServerTests
         await AssertDowngradeBlockedAsync(db);
 
         Assert.Equal(cash, (await db.Portfolios.AsNoTracking().SingleAsync()).CashBalance);
-        Assert.Empty(await db.Transactions.AsNoTracking().ToListAsync());
+        Assert.False(await db.Transactions.AnyAsync());
         await AssertMoneyColumnScaleAsync(db, 12);
         await db.Database.MigrateAsync();
         Assert.Equal(cash, (await db.Portfolios.AsNoTracking().SingleAsync()).CashBalance);
@@ -160,19 +194,21 @@ public sealed class PaperTradingPrecisionSqlServerTests
     public async Task Downgrade_is_blocked_by_tiny_history_when_round_trip_cash_fits_four_decimals()
     {
         await using var fixture = await SqlFixture.CreateAsync();
-        var engine = new PaperTradingEngine(fixture, TimeProvider.System, new MockMarketDataProvider());
+        var engine = new PaperTradingEngine(fixture, TimeProvider.System, new MockMarketDataProvider(),
+            new MarketQuoteFreshnessPolicy());
         await engine.ExecuteAsync(fixture.UserId, fixture.PortfolioId,
-            new PaperTradeRequest(Guid.NewGuid(), "BUY", "AAPL:NASDAQ", 0.00000001m, 0.0001m));
+            CreateOrder(Guid.NewGuid(), "BUY", "AAPL:NASDAQ", 0.00000001m, 0.0001m));
         await engine.ExecuteAsync(fixture.UserId, fixture.PortfolioId,
-            new PaperTradeRequest(Guid.NewGuid(), "SELL", "AAPL:NASDAQ", 0.00000001m, 0.0001m));
+            CreateOrder(Guid.NewGuid(), "SELL", "AAPL:NASDAQ", 0.00000001m, 0.0001m));
         await using var db = fixture.CreateDbContext();
+        await db.GetService<IMigrator>().MigrateAsync(PrecisionMigration);
 
         await AssertDowngradeBlockedAsync(db);
 
         Assert.Equal(InitialCapital, (await db.Portfolios.AsNoTracking().SingleAsync()).CashBalance);
-        var transactions = await db.Transactions.AsNoTracking().ToListAsync();
+        var transactions = await db.Transactions.Select(row => row.TotalAmount).ToListAsync();
         Assert.Equal(2, transactions.Count);
-        Assert.All(transactions, row => Assert.Equal(0.000000000001m, row.TotalAmount));
+        Assert.All(transactions, totalAmount => Assert.Equal(0.000000000001m, totalAmount));
         await AssertMoneyColumnScaleAsync(db, 12);
         await db.Database.MigrateAsync();
         Assert.All(await db.Transactions.AsNoTracking().ToListAsync(),
@@ -220,9 +256,8 @@ public sealed class PaperTradingPrecisionSqlServerTests
                 if (previousSchema)
                     await db.GetService<IMigrator>().MigrateAsync(PreviousMigration);
                 else
-                    // Exercise this migration's rollback guard independently of newer migrations' Down steps.
-                    await db.GetService<IMigrator>().MigrateAsync(PrecisionMigration);
-                // Seed the historical schema, which predates account language preferences.
+                    await db.Database.MigrateAsync();
+                // These user columns are available in both schemas.
                 var createdAt = DateTime.UtcNow;
                 await db.Database.ExecuteSqlInterpolatedAsync($"INSERT INTO Users (Id, DisplayName, Email, NormalizedEmail, PasswordHash, CreatedAtUtc, UpdatedAtUtc) VALUES ({fixture.UserId}, N'Precision Test', N'precision@example.com', N'PRECISION@EXAMPLE.COM', N'test-only-hash', {createdAt}, {createdAt})");
                 db.Portfolios.Add(new Portfolio
@@ -264,4 +299,10 @@ public sealed class PaperTradingPrecisionSqlServerTests
                 Skip = "Set STOCKLAB_TEST_LOCALDB=1 on Windows with SQL Server LocalDB.";
         }
     }
+    private static PaperTradeRequest CreateOrder(Guid orderId, string side, string symbol, decimal quantity, decimal price) =>
+        new(orderId, side, symbol, quantity,
+            new StockQuote(symbol, "USD", price, null, null, null, TimeProvider.System.GetUtcNow(), IsMarketOpen: true)
+            {
+                Source = QuoteSource.TwelveData
+            });
 }

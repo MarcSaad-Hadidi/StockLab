@@ -300,12 +300,23 @@ public sealed class AiTraderApiTradingTests
     private static async Task<Guid> PersonalBuyAsync(AiTraderApiFixture f, string token, string symbol)
     {
         f.Market.Prices[symbol] = 100m;
+        var originalQuote = f.Market.Quote;
+        f.Market.Quote = (ticker, cancellationToken) => originalQuote?.Invoke(ticker, cancellationToken) is { } quote
+            ? quote with { Source = QuoteSource.TwelveData, IsMarketOpen = true }
+            : null;
         using var request = new HttpRequestMessage(HttpMethod.Post, "/api/portfolio/trades");
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
         request.Content = JsonContent.Create(new { orderId = Guid.NewGuid(), side = "BUY", symbol, quantity = 3m, orderType = "market" });
-        using var response = await f.Client.SendAsync(request);
-        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-        using var result = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
-        return result.RootElement.GetProperty("transactionId").GetGuid();
+        try
+        {
+            using var response = await f.Client.SendAsync(request);
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            using var result = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+            return result.RootElement.GetProperty("transactionId").GetGuid();
+        }
+        finally
+        {
+            f.Market.Quote = originalQuote;
+        }
     }
 }

@@ -1123,12 +1123,14 @@ and alerts owned by another account return the same `404 alert_not_found`.
 | POST | `/api/alerts` | 201, created alert | 400, 401, 500 |
 | PUT | `/api/alerts/{id}` | 200, updated alert | 400, 401, 404, 409, 500 |
 | POST | `/api/alerts/{id}/disable` | 200, disabled alert | 401, 404, 409, 500 |
+| POST | `/api/alerts/{id}/enable` | 200, active alert | 401, 404, 409, 500 |
 | DELETE | `/api/alerts/{id}` | 204, empty body | 401, 404, 409, 500 |
 
 Create accepts exactly `symbol`, `condition`, and `targetPrice`. Symbols are trimmed,
 uppercased, required, and limited to 32 characters after normalization. Conditions
 are trimmed and case-insensitive at input, then stored as `Above` or `Below`.
-Prices are rounded to four decimals using `MidpointRounding.AwayFromZero`; the
+Submit `targetPrice` as a JSON number or a decimal string using a period as the decimal
+separator. Prices are rounded to four decimals using `MidpointRounding.AwayFromZero`. The
 rounded value must be positive and at most `999999999999999.9999` (`decimal(19,4)`).
 For example, `0.00005` becomes `0.0001`, while `0.000049` is rejected.
 Invalid bodies return `400 validation_error`, including unsupported fields.
@@ -1143,6 +1145,8 @@ Content-Type: application/json
 
 The response contains `id`, `symbol`, `currency`, `condition`, `targetPrice`,
 `status`, `triggeredPrice`, `triggeredAtUtc`, `createdAtUtc`, and `updatedAtUtc`.
+It also supplies the exact prices as `targetPriceDecimal` and `triggeredPriceDecimal`.
+The latter is null until a trigger is recorded.
 It omits user identifiers, navigation properties, and the internal rowversion.
 Timestamps are UTC. Creation always uses USD, Active status, and null trigger
 fields. The two initial timestamps come from the same `TimeProvider` instant.
@@ -1165,16 +1169,21 @@ Content-Type: application/json
 ```
 
 Updates preserve the symbol, currency, creation time, and status. Both Active and
-Disabled alerts can be updated. Disable changes Active to Disabled and updates
-the timestamp; disabling an already Disabled alert succeeds without a write or
-timestamp change.
+Disabled alerts can be updated. Disable changes Active to Disabled. Enable
+changes Disabled to Active. Both update the timestamp only when the status
+changes.
 
 ```http
 POST /api/alerts/<id>/disable
 Authorization: Bearer <token>
 ```
 
-Triggered is terminal for editing and disabling: both return
+```http
+POST /api/alerts/<id>/enable
+Authorization: Bearer <token>
+```
+
+For a Triggered alert, editing, disabling and enabling return
 `409 alert_already_triggered`. Create a new alert to rearm it. All owned alerts,
 including Triggered alerts, can be deleted:
 
@@ -1183,11 +1192,12 @@ DELETE /api/alerts/<id>
 Authorization: Bearer <token>
 ```
 
-EF uses the existing SQL Server rowversion for writes. A concurrent update,
-disable, or delete returns `409 alert_update_conflict` with a controlled message.
-No migration, polling, market-price lookup, automatic triggering, activation
-endpoint, or frontend integration is included. Monitoring and triggering remain
-scoped to #42/#43, with the frontend integration in #57.
+EF uses the existing SQL Server rowversion for writes. A concurrent change that conflicts
+with an update, status change or delete returns `409 alert_update_conflict`.
+The frontend uses these routes for its alert list and management form.
+The periodic monitoring service records the trigger price and UTC timestamp for
+matching alerts. The existing list endpoint returns these fields for the Triggered
+view.
 
 `PriceAlertsApiTests` exercises real JWT authentication and relational SQLite
 persistence, validation, user isolation, lifecycle, application restart, terminal
@@ -1200,6 +1210,8 @@ logs in through the API, runs create/list/update/disable/restart/list/delete, an
 checks persisted SQL fields and real generated rowversion conflicts. Its cleanup
 removes only the users, portfolios, and alerts created by that test fixture in
 explicit-connection mode; LocalDB mode deletes only its generated database.
+Monitoring tests for overlapping cycles and edits during a quote lookup run only
+against a disposable LocalDB database.
 
 ```powershell
 # Supply STOCKLAB_PRICE_ALERTS_SQL_CONNECTION securely in the local process first.
@@ -1348,12 +1360,12 @@ session changes. API tests use isolated SQLite persistence and the actual passwo
 hasher/login services to verify that the old password is rejected and the new one
 works. This test setup does not validate Azure SQL connectivity.
 
-### Session revocation (#255)
+### Account-wide and individual session revocation
 
 New JWTs contain a canonical nonnegative `session_version` claim from the same
 account snapshot whose password was verified. After normal signature, issuer,
-audience and expiry validation, the shared JWT handler checks the single `sub`
-and version against `Users` on each protected request. This also protects AI routes that
+audience and expiry validation, the shared JWT handler checks the single `sub`,
+session version, and unique `jti` on each protected request. This also protects AI routes that
 only use `[Authorize]`. Missing, malformed, duplicate, outdated and unknown-user
 sessions receive the existing safe `401 unauthorized` response. Unexpected session
 store failures return a sanitized 500 and never grant protected access. Public
@@ -1366,16 +1378,24 @@ enforce the session check, while `[AllowAnonymous]` remains public.
 hash upgrades. Password changes advance it in the same save as the hash, with
 concurrency protection; other security operations can revoke all sessions by
 advancing this counter in their account update transaction. Never decrease or
-reset it. No token denylist, refresh tokens or server-side logout endpoint is added.
+reset it.
+
+`POST /api/auth/logout` revokes the authenticated session from a password or
+Google login. The endpoint identifies the session using verified token claims
+and returns 204 after storing the revocation in SQL Server. Each protected
+request checks the pair of user and session IDs. Concurrent requests to revoke
+the same session share one durable row. The row stores the IDs and a UTC
+retention deadline that covers token expiry and clock skew. Successful logout
+requests also prune rows past their retention deadline.
+
 There is no per-instance cache, so separate API instances observe persisted
 revocation on the next authentication check. Requests already authenticated before
 the revocation commits may finish; they are not retroactively cancelled.
 
-Deploy `AddUserSessionVersion` before the updated API. Existing accounts are
-backfilled with zero. JWTs issued before this change lack the required claim,
-so users must sign in again once after deployment. The migration refuses rollback
-once any account has revoked sessions, preserving the counter and migration
-history instead of re-enabling old JWTs through an older binary.
+Deploy migrations before updating the API. Existing valid JWTs already contain
+the session identifier. Rolling back `AddUserSessionRevocations` requires all
+stored revocations to pass their retention deadline. The account-wide migration
+`AddUserSessionVersion` retains its separate rollback protection.
 
 ## User profile
 
@@ -1449,7 +1469,38 @@ per-account intent before writing, and retries a 412 only for the latest intent
 (three attempts maximum). An old document's completion cannot replace a newer
 intent. Missing or malformed ETags never fall back to an unconditional write.
 
+### Account preferences (#325)
+
+`GET /api/profile/preferences` reads the signed-in user's preferences.
+`PATCH /api/profile/preferences` accepts one or more of `emailNotifications`,
+`tradeAlerts`, `marketingCommunications`, and `darkMode` as booleans. For example,
+`{"darkMode":true}` changes only the theme. Both return the account ID and all
+four saved values. The authenticated principal supplies the account ID; do not
+send one in the request. On a 409, reload the current values before retrying.
+Apply the EF migration before starting the updated API.
+
+Notification consumers can read these flags from the account before delivery.
+For example, a trade-alert email requires both `TradeAlerts` and
+`EmailNotifications`. Promotional communications require the separate
+`MarketingCommunications` opt-in. New and existing accounts default to false.
+These preferences do not change price-alert monitoring or block transactional
+security messages such as password resets. This feature does not add a
+notification or marketing sender.
+
+
 ## Portfolio API
+
+The authenticated `GET` and `PATCH /api/profile/preferences` include the account's
+`portfolioCurrency` (`USD` or `CAD`). Apply `AddPortfolioCurrencyPreference` before
+deploying the API. It initializes existing accounts to `USD`.
+
+Authenticated clients can read `GET /api/portfolio/exchange-rate` for the latest
+published `FXUSDCAD` daily reference from the Bank of Canada's Valet API. The
+response includes `baseCurrency`, `currency`, decimal-string `rate`, `observedOn`,
+and `source`. If a recent valid observation is unavailable, it returns `503`
+with `exchange_rate_unavailable`. The reference is used for display only. Portfolio
+amounts, fills and snapshots are still recorded in USD, and all historical
+displays use the same dated reference as the current portfolio. [Valet API guide](https://www.bankofcanada.ca/valet-api-how-to/)
 
 Human trade responses (`POST /api/portfolio/trades`, recent transactions and
 transaction history) serialize `totalAmount` as a plain decimal **JSON string**,
@@ -2219,7 +2270,7 @@ filters headlines for the selected company identity. Article bodies are not copi
 Logos in the frontend now use the free Elbstream CDN with required attribution;
 Alpha logo endpoints remain available but are not called by StockLogo.
 
-## Price alert monitoring (#42)
+## Price alert monitoring and triggering
 
 `AddPriceAlertMonitoring` registers a scoped `IPriceAlertMonitoringService` and a
 hosted worker. The worker waits for its first `PeriodicTimer` tick, creates an async
@@ -2235,15 +2286,23 @@ means no quote calls. Lookups are sequential. Missing quotes and provider errors
 skip their symbol; currency mismatches skip the affected rules with one warning
 per symbol. Warning symbols replace control characters and Unicode line/paragraph
 separators with `?`, preserving the original identifiers for quotes and matches.
-Prices remain `decimal`; Above uses strict `>` and Below strict `<`.
-Equality never matches.
+Prices remain `decimal`. The monitor rounds the observed price to four decimals
+away from zero at the midpoint, matching the precision of both the threshold and
+the stored trigger price. Above uses strict `>` and Below strict `<`.
+The monitor skips prices that cannot be stored as a positive `decimal(19,4)`.
 
 `PriceAlertMonitoring:Interval` defaults to `00:01:00` and can also be supplied as
 `PriceAlertMonitoring__Interval`. Startup validation requires a timer-supported
 interval of 1..4294967294 milliseconds. Configuration changes require a restart.
+Set `PriceAlertMonitoring:Enabled=false` or `PriceAlertMonitoring__Enabled=false`
+to stop the worker and its quote lookups. When the setting is omitted, the worker
+is enabled for Twelve Data and for explicitly authorized Mock simulations.
+Setting it to `true` with Mock still requires `MarketData:AllowSimulatedData=true`.
 With an external terminal, active rules can consume provider quota each cycle;
-the existing cache and limiter still apply. Development explicitly selects `Mock`;
-the base/default production configuration selects `TwelveData`.
+the existing cache and limiter still apply. The default production configuration
+selects `TwelveData`. Development selects `Mock`. To run the worker with
+simulated quotes, explicitly set `MarketData:AllowSimulatedData=true` on a
+disposable test database.
 
 `PriceAlertMonitoring:DailyQuoteBudget` defaults to 200 and must be positive at
 startup. It caps **all monitoring quote lookups per UTC day**, shared across users,
@@ -2253,31 +2312,51 @@ attempts. Reservations are never refunded, so monitoring cannot spend more than
 the configured number of outbound quote requests during one process's UTC day.
 Foreground quotes/search/history do not use this monitoring-specific budget.
 
-After the budget is spent, remaining symbols are counted as deferred and make no
-provider calls until the next UTC day. Monitoring resumes after the last attempted
-symbol, wrapping in ordinal order, so partial cycles do not always favor the first
-symbols. A backward clock correction does not reset spent budget. Configure the
-budget for the provider plan and desired foreground headroom. This safeguard is
-in memory per backend instance; restarting resets it, and other instances or
-clients can spend the provider's quota independently. It is not an account-wide
-provider quota ledger. Rules remain Active while their evaluation is deferred.
+Capacity is released hourly. In UTC hour h (0–23), up to
+`ceil(DailyQuoteBudget * (h + 1) / 24)` lookups may have been used that day.
+With the default budget, 9 slots are released at midnight, 17 in total by 01:00,
+and 200 by 23:00. Unused slots carry forward that day. Without pacing, a one-minute
+interval and 10 distinct active symbols could request 14,400 lookups per day.
+Grouping uses at most one lookup per distinct symbol per cycle. Cache hits
+consume monitoring slots, but avoid an outbound request while the cache entry
+is valid. The shared provider limiter and the provider plan still limit outbound
+requests. These figures describe scheduling capacity and have no production
+traffic assumptions.
 
-`RunOnceAsync` returns `PriceAlertMonitoringResult` and `PriceAlertMatch` values
-for #43 to consume. `ObservedAtUtc` comes from `StockQuote.AsOfUtc`. No alert is
-updated: Status, TriggeredPrice, TriggeredAtUtc, UpdatedAtUtc and rowversion remain
-unchanged. No migrations, HTTP endpoints or frontend changes are introduced.
+A cycle resumes after the last attempted symbol in ordinal order, including
+across UTC days. Symbols waiting for capacity resume at the next hourly release
+or the next UTC day. A symbol with a failed lookup or ineligible market quote
+waits five minutes before a new attempt. A backward clock correction cannot
+release capacity ahead of the latest hour observed. Budget, cursor and cooldowns
+are held per backend process and reset on restart.
+
+The alerts API exposes monitoring status independently of rule status. An Active
+rule can have a pending, monitored, deferred, unavailable or disabled monitor.
+The latest successful evaluation and the reason and earliest retry time when
+known are stored separately from the rule's rowversion. An edited or re-enabled
+rule waits for an evaluation of the current revision. Legacy rules have no
+successful check until an eligible quote is evaluated.
+
+`RunOnceAsync` atomically sets `Status` to Triggered and writes `TriggeredPrice`,
+`TriggeredAtUtc` and `UpdatedAtUtc` when the row is still Active and its SQL
+Server rowversion matches the version read before the lookup. An overlapping
+cycle, edit, deactivation or deletion can invalidate the write. The cycle then
+continues with other alerts. Trigger dates use the cycle clock in UTC, with the
+previous update time as a lower bound to handle backward clock corrections.
+Results include only successfully recorded triggers. Each match retains the raw
+quote and its separate `StockQuote.AsOfUtc` observation timestamp.
 
 One Information summary is emitted per completed cycle: active alerts, distinct
-symbols, non-null quotes retrieved, matches, failures and deferred symbols. `QuoteCount` counts
+symbols, non-null quotes retrieved, triggers recorded, failures and skipped symbols. `QuoteCount` counts
 non-null quotes; `FailedQuoteCount` counts null or failed lookups. Their sum is the
 number of symbol lookups; adding `DeferredSymbolCount` gives the distinct-symbol
-count for the cycle. Deferred symbols are not quote failures. A currency mismatch
+count for the cycle. Capacity and cooldown skips do not require lookups. A currency mismatch
 still counts as a retrieved quote.
 
 The offline API-host smoke test seeds AAPL Above, AAPL Below and MSFT Above,
-uses the real configured Mock pipeline with a temporary SQLite database, and
-advances a test clock by one interval. It verifies the worker's summary contains
-3 active alerts, 2 distinct symbols and 2 quotes, and that all alerts stay Active:
+uses the configured Mock pipeline with an explicit simulation setting on a
+temporary SQLite database, and advances a test clock. It verifies that the first
+cycle records all matches within budget and the next cycle skips them:
 
 ```powershell
 dotnet test backend/StockLab.sln --filter FullyQualifiedName~PriceAlertMonitoringCompositionTests

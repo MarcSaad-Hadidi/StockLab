@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { addAmounts, subtractAmounts, amountPercent, amountSign, tradeProduct, valuationProduct, normalizeOperand } from '../src/api/decimalMath.ts'
+import { addAmounts, subtractAmounts, amountPercent, amountSign, tradeProduct, valuationProduct, normalizeOperand, exchangeAmount } from '../src/api/decimalMath.ts'
 
 test('multiplication retains operands that JSON numbers cannot represent', () => {
   assert.equal(tradeProduct('999999999999999.9999', '0.99999999'), '999999989999999.999900000001')
@@ -44,6 +44,13 @@ test('live valuation preserves quote precision beyond four decimals', () => {
   assert.equal(valuationProduct('.000001', '.000001'), '0.000000000001')
   assert.equal(valuationProduct('0.000000000000000000000005', '99999999999.99999999'), '0')
   assert.equal(valuationProduct('0.000000000000000000000006', '99999999999.99999999'), '0.000000000001')
+})
+
+test('display conversion retains decimal precision for wide, tiny and negative amounts', () => {
+  assert.equal(exchangeAmount('999999989999999.999900000001', '1.25'), '1249999987499999.999875000001')
+  assert.equal(exchangeAmount('999999999999999999800000000000.00000001', '1.5'), '1499999999999999999700000000000.000000015')
+  assert.equal(exchangeAmount('-0.000000000001', '1.5'), '-0.000000000002')
+  assert.equal(exchangeAmount('0', '1.4247'), '0')
 })
 
 test('normalization uses decimal midpoint rounding and rejects invalid or numeric operands', () => {

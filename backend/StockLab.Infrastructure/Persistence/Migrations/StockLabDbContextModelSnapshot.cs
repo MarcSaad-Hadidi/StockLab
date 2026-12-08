@@ -551,6 +551,13 @@ namespace StockLab.Infrastructure.Persistence.Migrations
                         .HasColumnType("char(3)")
                         .HasDefaultValue("USD");
 
+                    b.Property<DateTimeOffset?>("QuoteObservedAtUtc")
+                        .HasColumnType("datetimeoffset(7)");
+
+                    b.Property<string>("QuoteSource")
+                        .HasMaxLength(16)
+                        .HasColumnType("varchar(16)");
+
                     b.Property<string>("Status")
                         .IsRequired()
                         .HasColumnType("varchar(9)");
@@ -591,6 +598,8 @@ namespace StockLab.Infrastructure.Persistence.Migrations
                         {
                             t.HasCheckConstraint("CK_PriceAlerts_Condition", "[Condition] IN ('Above', 'Below')");
 
+                            t.HasCheckConstraint("CK_PriceAlerts_QuoteProvenance", "([QuoteSource] IS NULL AND [QuoteObservedAtUtc] IS NULL) OR ([Status] = 'Triggered' AND [QuoteSource] IS NOT NULL AND [QuoteObservedAtUtc] IS NOT NULL AND [QuoteSource] IN ('TwelveData', 'Mock'))");
+
                             t.HasCheckConstraint("CK_PriceAlerts_Status", "[Status] IN ('Active', 'Disabled', 'Triggered')");
 
                             t.HasCheckConstraint("CK_PriceAlerts_TargetPrice", "[TargetPrice] > 0");
@@ -603,6 +612,38 @@ namespace StockLab.Infrastructure.Persistence.Migrations
 
                             t.HasCheckConstraint("CK_PriceAlerts_UpdatedAtUtc", "[UpdatedAtUtc] >= [CreatedAtUtc]");
                         });
+                });
+
+            modelBuilder.Entity("StockLab.Domain.Entities.PriceAlertMonitoringState", b =>
+                {
+                    b.Property<Guid>("PriceAlertId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTime?>("AlertUpdatedAtUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<byte[]>("AlertVersion")
+                        .HasColumnType("varbinary(8)");
+
+                    b.Property<DateTime?>("CycleStartedAtUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<DateTime?>("LastSuccessfulCheckAtUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<DateTime?>("NextCheckAtUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("Reason")
+                        .HasColumnType("varchar(24)");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasColumnType("varchar(16)");
+
+                    b.HasKey("PriceAlertId");
+
+                    b.ToTable("PriceAlertMonitoringStates", (string)null);
                 });
 
             modelBuilder.Entity("StockLab.Domain.Entities.Transaction", b =>
@@ -634,6 +675,12 @@ namespace StockLab.Infrastructure.Persistence.Migrations
 
                     b.Property<decimal>("Quantity")
                         .HasColumnType("decimal(19,8)");
+
+                    b.Property<DateTimeOffset?>("QuoteObservedAtUtc")
+                        .HasColumnType("datetimeoffset(7)");
+
+                    b.Property<string>("QuoteSource")
+                        .HasColumnType("varchar(16)");
 
                     b.Property<string>("RequestedSymbol")
                         .HasColumnType("nvarchar(32)");
@@ -668,6 +715,8 @@ namespace StockLab.Infrastructure.Persistence.Migrations
 
                             t.HasCheckConstraint("CK_Transactions_Quantity", "[Quantity] > 0");
 
+                            t.HasCheckConstraint("CK_Transactions_QuoteProvenance", "([QuoteSource] IS NULL AND [QuoteObservedAtUtc] IS NULL) OR ([QuoteSource] IS NOT NULL AND [QuoteObservedAtUtc] IS NOT NULL AND [QuoteSource] IN ('TwelveData', 'Mock'))");
+
                             t.HasCheckConstraint("CK_Transactions_Side", "[Side] IN ('BUY', 'SELL')");
 
                             t.HasCheckConstraint("CK_Transactions_TotalAmount", "[TotalAmount] > 0");
@@ -683,6 +732,11 @@ namespace StockLab.Infrastructure.Persistence.Migrations
                     b.Property<DateTime>("CreatedAtUtc")
                         .HasColumnType("datetime2(7)");
 
+                    b.Property<bool>("DarkMode")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bit")
+                        .HasDefaultValue(false);
+
                     b.Property<string>("DisplayName")
                         .IsRequired()
                         .HasMaxLength(100)
@@ -693,11 +747,21 @@ namespace StockLab.Infrastructure.Persistence.Migrations
                         .HasMaxLength(254)
                         .HasColumnType("nvarchar(254)");
 
+                    b.Property<bool>("EmailNotifications")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bit")
+                        .HasDefaultValue(false);
+
                     b.Property<string>("GoogleSubject")
                         .IsConcurrencyToken()
                         .HasMaxLength(255)
                         .HasColumnType("nvarchar(255)")
                         .UseCollation("Latin1_General_100_BIN2");
+
+                    b.Property<bool>("MarketingCommunications")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bit")
+                        .HasDefaultValue(false);
 
                     b.Property<string>("NormalizedEmail")
                         .IsRequired()
@@ -718,6 +782,13 @@ namespace StockLab.Infrastructure.Persistence.Migrations
                         .HasMaxLength(32)
                         .HasColumnType("varbinary(32)");
 
+                    b.Property<string>("PortfolioCurrency")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("char(3)")
+                        .HasDefaultValue("USD")
+                        .UseCollation("Latin1_General_100_BIN2");
+
                     b.Property<string>("PreferredLanguage")
                         .IsRequired()
                         .ValueGeneratedOnAdd()
@@ -731,6 +802,11 @@ namespace StockLab.Infrastructure.Persistence.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("bigint")
                         .HasDefaultValue(0L);
+
+                    b.Property<bool>("TradeAlerts")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bit")
+                        .HasDefaultValue(false);
 
                     b.Property<DateTime>("UpdatedAtUtc")
                         .HasColumnType("datetime2(7)");
@@ -764,12 +840,32 @@ namespace StockLab.Infrastructure.Persistence.Migrations
 
                             t.HasCheckConstraint("CK_Users_PasswordHash_NotBlank", "[PasswordHash] IS NULL OR LTRIM(RTRIM([PasswordHash])) <> ''");
 
+                            t.HasCheckConstraint("CK_Users_PortfolioCurrency", "[PortfolioCurrency] IN ('USD', 'CAD')");
+
                             t.HasCheckConstraint("CK_Users_PreferredLanguage", "[PreferredLanguage] IN ('en', 'fr')");
 
                             t.HasCheckConstraint("CK_Users_SessionVersion", "[SessionVersion] >= 0");
 
                             t.HasCheckConstraint("CK_Users_UpdatedAtUtc", "[UpdatedAtUtc] >= [CreatedAtUtc]");
                         });
+                });
+
+            modelBuilder.Entity("StockLab.Domain.Entities.UserSessionRevocation", b =>
+                {
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid>("SessionId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTime>("RetainUntilUtc")
+                        .HasColumnType("datetime2");
+
+                    b.HasKey("UserId", "SessionId");
+
+                    b.HasIndex("RetainUntilUtc");
+
+                    b.ToTable("UserSessionRevocations", (string)null);
                 });
 
             modelBuilder.Entity("StockLab.Domain.Entities.Watchlist", b =>
@@ -899,6 +995,17 @@ namespace StockLab.Infrastructure.Persistence.Migrations
                     b.Navigation("User");
                 });
 
+            modelBuilder.Entity("StockLab.Domain.Entities.PriceAlertMonitoringState", b =>
+                {
+                    b.HasOne("StockLab.Domain.Entities.PriceAlert", "PriceAlert")
+                        .WithOne("MonitoringState")
+                        .HasForeignKey("StockLab.Domain.Entities.PriceAlertMonitoringState", "PriceAlertId")
+                        .OnDelete(DeleteBehavior.NoAction)
+                        .IsRequired();
+
+                    b.Navigation("PriceAlert");
+                });
+
             modelBuilder.Entity("StockLab.Domain.Entities.Transaction", b =>
                 {
                     b.HasOne("StockLab.Domain.Entities.Portfolio", "Portfolio")
@@ -908,6 +1015,15 @@ namespace StockLab.Infrastructure.Persistence.Migrations
                         .IsRequired();
 
                     b.Navigation("Portfolio");
+                });
+
+            modelBuilder.Entity("StockLab.Domain.Entities.UserSessionRevocation", b =>
+                {
+                    b.HasOne("StockLab.Domain.Entities.User", null)
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.NoAction)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("StockLab.Domain.Entities.Watchlist", b =>
@@ -931,6 +1047,11 @@ namespace StockLab.Infrastructure.Persistence.Migrations
                     b.Navigation("Holdings");
 
                     b.Navigation("Transactions");
+                });
+
+            modelBuilder.Entity("StockLab.Domain.Entities.PriceAlert", b =>
+                {
+                    b.Navigation("MonitoringState");
                 });
 
             modelBuilder.Entity("StockLab.Domain.Entities.User", b =>

@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { LanguageSelector } from '../LanguageSelector'
 import { isCurrentPage, routeFor } from '../../navigation/routes'
 import { SidebarIcon } from './SidebarIcon'
-import { clearAuthSession } from '../../auth/authStorage'
+import { useLogout } from '../../auth/useLogout'
 import { useMobileNavigation } from './useMobileNavigation'
 import styles from './Sidebar.module.css'
 import './layout.css'
@@ -18,16 +18,13 @@ const sections = [
   { key: 'account', items: [{ key: 'profile', label: 'Profile', icon: 'user' }] },
 ] as const
 
-type SidebarProps = { open: boolean; onClose: () => void; languageDisabled?: boolean }
+type SidebarProps = { open: boolean; onClose: () => void; languageDisabled?: boolean; redirectAfterLogout?: boolean }
 
 /** The corrected Alerts sidebar is the shared navigation reference. */
-export function Sidebar({ open, onClose, languageDisabled = false }: SidebarProps) {
+export function Sidebar({ open, onClose, languageDisabled = false, redirectAfterLogout = false }: SidebarProps) {
   const { t } = useTranslation()
   const { panelRef, backdropRef, mobile } = useMobileNavigation(open, onClose)
-  const logout = () => {
-    clearAuthSession()
-    window.location.assign(routeFor('logout'))
-  }
+  const { pending, failed, logout } = useLogout('sidebar', redirectAfterLogout)
 
   return <>
     <button aria-hidden="true" tabIndex={-1} ref={backdropRef} className={`${styles.backdrop} ${open ? styles.backdropOpen : ''}`} onClick={onClose} type="button" />
@@ -50,7 +47,10 @@ export function Sidebar({ open, onClose, languageDisabled = false }: SidebarProp
             </a>
           })}
         </Fragment>)}
-        <button className={`${styles.item} ${styles.button}`} onClick={logout} type="button"><SidebarIcon name="logout" size={16} /><span>{t('common.navigation.logout')}</span></button>
+        <button className={`${styles.item} ${styles.button}`} disabled={pending} onClick={logout} type="button">
+          <SidebarIcon name="logout" size={16} /><span>{t(pending ? 'common.logout.pending' : 'common.navigation.logout')}</span>
+        </button>
+        {failed && <p className={styles.logoutError} role="alert">{t('common.logout.failed')}</p>}
       </nav>
       <div className={styles.footer}><LanguageSelector className="language-switch-sidebar" disabled={languageDisabled} /><p>{t('common.preview')}</p></div>
     </aside>

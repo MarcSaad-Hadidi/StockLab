@@ -7,6 +7,12 @@ export type QuoteProvenance = {
   receivedAtUtc?: string | null;
 };
 
+const persistedQuoteSources = ['Mock', 'TwelveData'] as const;
+export type PersistedQuoteProvenance = {
+  quoteSource?: typeof persistedQuoteSources[number] | null;
+  quoteObservedAtUtc?: string | null;
+};
+
 export type CompanyLogo = {
   symbol: string;
   pngUrl: string | null;
@@ -116,15 +122,22 @@ export type HistoryQuery = {
   from: string;
   to: string;
   interval: HistoryInterval;
+  latest?: boolean;
 };
 export class MarketDataError extends Error {
   readonly status: number;
-  constructor(status: number) {
+  readonly providerRateLimited: boolean;
+  readonly historyUnavailable: boolean;
+  constructor(status: number, providerRateLimited = false, historyUnavailable = false) {
     super("Market data request failed");
     this.status = status;
+    this.providerRateLimited = providerRateLimited;
+    this.historyUnavailable = historyUnavailable;
   }
 }
 export function errorKey(error: unknown) {
+  if (error instanceof MarketDataError && error.providerRateLimited) return "marketApi.providerRateLimited";
+  if (error instanceof MarketDataError && error.historyUnavailable) return "marketApi.noHistory";
   const status = error instanceof MarketDataError ? error.status : 0;
   return `marketApi.${({ 400: "invalid", 404: "notFound", 429: "rateLimited", 502: "invalidResponse", 503: "unavailable", 504: "timeout", 500: "serverError" } as Record<number, string>)[status] ?? "offline"}`;
 }
@@ -140,6 +153,12 @@ const timestamp = (v: unknown): v is string => typeof v === 'string'
   && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,7})?(?:Z|[+-]\d{2}:\d{2})$/i.test(v)
   && Number.isFinite(Date.parse(v));
 const source = (v: unknown, allowed: readonly MarketDataSource[]) => v === undefined || v === null || allowed.includes(v as MarketDataSource);
+
+export function hasValidPersistedQuoteProvenance(value: Record<string, unknown>): value is Record<string, unknown> & PersistedQuoteProvenance {
+  return source(value.quoteSource, persistedQuoteSources)
+    && (value.quoteObservedAtUtc == null || timestamp(value.quoteObservedAtUtc));
+}
+
 const received = <T,>(value: T): T => ({ ...value, receivedAtUtc: new Date(Date.now()).toISOString() });
 function quote(v: unknown): v is StockQuote {
   return (
@@ -250,7 +269,15 @@ export function createMarketDataApi(
       signal.throwIfAborted();
       throw new MarketDataError(0);
     }
-    if (!response.ok) throw new MarketDataError(response.status);
+    if (!response.ok) {
+      const problem: unknown = response.status === 503 || response.status === 404
+        ? await response.json().catch(() => null) : null;
+      signal.throwIfAborted();
+      const code = record(problem) ? problem.error : undefined;
+      throw new MarketDataError(response.status,
+        response.status === 503 && code === "market_data_provider_rate_limited",
+        response.status === 404 && code === "market_data_history_unavailable");
+    }
     let value: unknown;
     try {
       value = await response.json();
@@ -410,12 +437,15 @@ export function createMarketDataApi(
       return metadata.get(symbol.trim().toUpperCase());
     },
     history(symbol: string, query: HistoryQuery, signal: AbortSignal, range?: HistoryRange) {
+      const { latest, ...bounds } = query;
+      const params = new URLSearchParams(bounds);
+      if (latest) params.set("latest", "true");
       return get(
-        pricingPath(symbol, "history", new URLSearchParams(query)),
+        pricingPath(symbol, "history", params),
         history,
         signal,
         300_000,
-        range ? `history:${symbol.trim().toUpperCase()}:${range}` : undefined,
+        range ? `history:${symbol.trim().toUpperCase()}:${range}:${latest ? "latest" : "bounded"}` : undefined,
         false,
         received,
       );

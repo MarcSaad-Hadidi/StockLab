@@ -1,7 +1,10 @@
 import { Sidebar } from '../components/layout/Sidebar'
 import { TopBar } from '../components/layout/TopBar'
+import { MarketDataProvenance } from '../components/market-data/MarketDataProvenance'
 import { PortfolioApiError, portfolioApi, type PortfolioApiTransaction, type TransactionHistoryResponse } from '../api/portfolioApi'
 import { formatCurrency, formatNumber, formatSignedCurrency, formatTradeAmount } from '../i18n/formatters'
+import { PortfolioCurrencyNotice } from '../portfolio/PortfolioCurrencyNotice'
+import { usePortfolioDisplay } from '../portfolio/usePortfolioDisplay'
 import { useTranslation } from 'react-i18next'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import {
@@ -116,13 +119,28 @@ function toTransaction(transaction: PortfolioApiTransaction): Transaction {
     executionPrice: transaction.executionPrice,
     totalAmount: transaction.totalAmount,
     date: transaction.executedAtUtc,
+    quoteSource: transaction.quoteSource,
+    quoteObservedAtUtc: transaction.quoteObservedAtUtc,
   }
 }
 
 function TransactionRow({ transaction, currency }: { transaction: Transaction; currency: string }) {
+  const display = usePortfolioDisplay(currency)
   const { i18n, t } = useTranslation()
   const dateParts = formatDateParts(transaction.date, i18n.language)
-  return <tr><td><time className="date-cell" dateTime={transaction.date}><span>{dateParts.day}</span><small>{dateParts.time}</small></time></td><td><strong className="symbol-cell">{transaction.symbol}</strong></td><td className="company-cell">{transaction.company ?? t('transactions.companyNameUnavailable')}</td><td><span className={`action-pill action-${transaction.action.toLowerCase()}`}>{t(`common.${transaction.action === 'BUY' ? 'buy' : 'sell'}`)}</span></td><td className="number-cell">{formatNumber(transaction.quantity, i18n.language, 8)}</td><td className="money-cell">{formatCurrency(transaction.executionPrice, i18n.language, 4, currency)}</td><td className="money-cell"><strong>{formatTradeAmount(transaction.totalAmount, i18n.language, 4, currency)}</strong></td></tr>
+  const { quoteSource, quoteObservedAtUtc } = transaction
+  return <tr>
+    <td><time className="date-cell" dateTime={transaction.date}><span>{dateParts.day}</span><small>{dateParts.time}</small></time></td>
+    <td><strong className="symbol-cell">{transaction.symbol}</strong></td>
+    <td className="company-cell">{transaction.company ?? t('transactions.companyNameUnavailable')}</td>
+    <td><span className={`action-pill action-${transaction.action.toLowerCase()}`}>{t(`common.${transaction.action === 'BUY' ? 'buy' : 'sell'}`)}</span></td>
+    <td className="number-cell">{formatNumber(transaction.quantity, i18n.language, 8)}</td>
+    <td className="money-cell">
+      {formatCurrency(transaction.executionPrice, i18n.language, 4, currency)}
+      {(quoteSource || quoteObservedAtUtc) && <MarketDataProvenance compact source={quoteSource} asOfUtc={quoteObservedAtUtc} />}
+    </td>
+    <td className="money-cell"><strong>{formatTradeAmount(display.amount(transaction.totalAmount), i18n.language, 4, display.currency)}</strong></td>
+  </tr>
 }
 
 const defaultFilters: TransactionFilters = {
@@ -263,6 +281,7 @@ function AccountTransactionsPage({ session }: { session: AuthSession | null }) {
   const history = current?.data
   const liveSummary = history?.summary
   const currency = history?.currency ?? 'USD'
+  const display = usePortfolioDisplay(currency)
   const isLoading = session !== null && !invalidDates && current === null
   const totalPages = Math.max(1, Math.ceil((history?.totalCount ?? 0) / (history?.pageSize ?? 10)))
   const currentPage = history?.page ?? 1
@@ -313,10 +332,11 @@ function AccountTransactionsPage({ session }: { session: AuthSession | null }) {
         <div className="transactions-content">
           <section className="transactions-heading"><div><h1>{t('transactions.title')}</h1><p>{t('transactions.subtitle')}</p></div></section>
 
+          <PortfolioCurrencyNotice />
           <section aria-label={t('transactions.summaryLabel')} className="summary-grid">
             <SummaryCard detail={t('transactions.allTime')} icon="activity" label={t('transactions.totalTrades')} tone="blue" value={formatNumber(liveSummary?.totalTrades, undefined, 0)} />
-            <SummaryCard detail={t('transactions.allTime')} icon="wallet" label={t('transactions.totalInvested')} tone="purple" value={formatTradeAmount(liveSummary?.totalInvested, i18n.language, 2, currency)} />
-            <SummaryCard detail={t('transactions.allTime')} icon="chart" label={t('transactions.totalProceeds')} tone="orange" value={formatTradeAmount(liveSummary?.totalProceeds, i18n.language, 2, currency)} />
+            <SummaryCard detail={t('transactions.allTime')} icon="wallet" label={t('transactions.totalInvested')} tone="purple" value={formatTradeAmount(display.amount(liveSummary?.totalInvested), i18n.language, 2, display.currency)} />
+            <SummaryCard detail={t('transactions.allTime')} icon="chart" label={t('transactions.totalProceeds')} tone="orange" value={formatTradeAmount(display.amount(liveSummary?.totalProceeds), i18n.language, 2, display.currency)} />
             <SummaryCard detail={'—'} icon="activity" label={t('transactions.netPnl')} tone="green" value={formatSignedCurrency(null)} />
           </section>
 

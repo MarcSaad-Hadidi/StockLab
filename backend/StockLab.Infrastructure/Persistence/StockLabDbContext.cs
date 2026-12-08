@@ -7,12 +7,14 @@ namespace StockLab.Infrastructure.Persistence;
 public class StockLabDbContext(DbContextOptions<StockLabDbContext> options) : DbContext(options)
 {
     public DbSet<User> Users => Set<User>();
+    public DbSet<UserSessionRevocation> UserSessionRevocations => Set<UserSessionRevocation>();
     public DbSet<Portfolio> Portfolios => Set<Portfolio>();
     public DbSet<PortfolioValuationSnapshot> PortfolioValuationSnapshots => Set<PortfolioValuationSnapshot>();
     public DbSet<Holding> Holdings => Set<Holding>();
     public DbSet<Transaction> Transactions => Set<Transaction>();
     public DbSet<Watchlist> Watchlists => Set<Watchlist>();
     public DbSet<PriceAlert> PriceAlerts => Set<PriceAlert>();
+    public DbSet<PriceAlertMonitoringState> PriceAlertMonitoringStates => Set<PriceAlertMonitoringState>();
     public DbSet<AiTraderPortfolio> AiTraderPortfolios => Set<AiTraderPortfolio>();
     public DbSet<AiTraderPosition> AiTraderPositions => Set<AiTraderPosition>();
     public DbSet<AiTrade> AiTrades => Set<AiTrade>();
@@ -48,6 +50,7 @@ public class StockLabDbContext(DbContextOptions<StockLabDbContext> options) : Db
         if (Database.IsSqlServer())
         {
             modelBuilder.Entity<User>().Property(user => user.PreferredLanguage).UseCollation("Latin1_General_100_BIN2");
+            modelBuilder.Entity<User>().Property(user => user.PortfolioCurrency).UseCollation("Latin1_General_100_BIN2");
             modelBuilder.Entity<User>().Property(user => user.GoogleSubject).UseCollation("Latin1_General_100_BIN2");
             AiDecisionConfiguration.ConfigureSqlServerSignal(modelBuilder.Entity<AiDecision>());
             AiRejectedDecisionConfiguration.ConfigureSqlServerReason(modelBuilder.Entity<AiRejectedDecision>());

@@ -113,6 +113,20 @@ test('maps controlled backend errors and malformed success responses', async () 
   )
 })
 
+test('validates optional quote provenance on trade results', async () => {
+  const order = { orderId: result.orderId, side: 'BUY' as const, symbol: 'AAPL', quantity: '2', orderType: 'market' as const }
+  const client = (provenance: Record<string, unknown>) => createTradingApi('', async () => jsonResponse({ ...result, ...provenance }),
+    () => ({ Authorization: 'Bearer token' }))
+  const persisted = { quoteSource: 'TwelveData', quoteObservedAtUtc: '2026-09-27T11:58:00+00:00' }
+  const unknown = { quoteSource: null, quoteObservedAtUtc: null }
+  assert.deepEqual(await client(persisted).executeTrade(order), { ...result, ...persisted })
+  assert.deepEqual(await client(unknown).executeTrade(order), { ...result, ...unknown })
+  for (const malformed of [{ ...persisted, quoteSource: 'Estimated' }, { ...persisted, quoteObservedAtUtc: '2026-09-27' }]) {
+    await assert.rejects(client(malformed).executeTrade(order),
+      (error: unknown) => error instanceof TradingApiError && error.code === 'invalid_response')
+  }
+})
+
 test('buy and sell requests preserve fractional quantities and four-decimal limits', async () => {
   for (const side of ['BUY', 'SELL'] as const) {
     for (const limitPrice of ['0.0001', '1.2345', '999999999999999.9999']) {

@@ -8,6 +8,8 @@ import { createElement, act, StrictMode } from "react";
 
 import { useMarketRequest } from "../src/market/useMarketRequest.ts";
 import { createMarketDataApi } from "../src/api/marketDataApi.ts";
+import type { AlertTerms } from "../src/alerts/alertsData.ts";
+import type { StockQuote } from "../src/api/marketDataApi.ts";
 const dom = new JSDOM('<!doctype html><div id="root"></div>');
 Object.assign(globalThis, {
   window: dom.window,
@@ -32,6 +34,12 @@ const pause = (ms = 20) =>
   act(async () => {
     await new Promise((resolve) => setTimeout(resolve, ms));
   });
+function marketQuote(symbol: string): StockQuote {
+  return { symbol, name: symbol, exchange: "NASDAQ", currency: "USD", price: 123.45, priceDecimal: '123.45',
+    change: -0.5, changePercent: -0.4, volume: null, asOfUtc: "2026-09-04T20:00:00Z", source: 'Mock',
+    open: null, high: null, low: null, previousClose: null, averageVolume: null,
+    isMarketOpen: false, fiftyTwoWeek: null };
+}
 function Probe({
   query,
   load,
@@ -156,7 +164,24 @@ test("independent quote and history failures preserve successful price; no polli
   }
 });
 
-test("company logos load automatically and broken images retain the ticker fallback", async () => {
+test("stock badges keep account-linked symbols local by default", async () => {
+  Object.assign(globalThis, { React: await import("react") });
+  const { StockLogo } = await import("../src/market/StockLogo.tsx");
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  try {
+    await act(async () => root.render(createElement(StockLogo, { symbol: "MSFT:NASDAQ" })));
+    assert.equal(host.querySelectorAll("img").length, 0, "a private symbol must not issue an image request");
+    assert.equal(host.textContent, "MSFT");
+    assert.equal(host.querySelector("span")?.title, "MSFT:NASDAQ");
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+  }
+});
+
+test("public market logos use a fixed provider and broken images retain the ticker fallback", async () => {
   // The node test harness uses classic JSX for imported components.
   Object.assign(globalThis, { React: await import("react") });
   const { StockLogo } = await import("../src/market/StockLogo.tsx");
@@ -176,7 +201,7 @@ test("company logos load automatically and broken images retain the ticker fallb
   const root = createRoot(host);
   try {
     await act(async () =>
-      root.render(createElement(StockLogo, { symbol: "MSFT" })),
+      root.render(createElement(StockLogo, { symbol: "MSFT", allowExternalLogo: true })),
     );
     await pause();
     assert.equal(calls, 0);
@@ -186,10 +211,12 @@ test("company logos load automatically and broken images retain the ticker fallb
     await act(async () => img.dispatchEvent(new dom.window.Event("error")));
     assert.equal(host.textContent, "MSFT");
     assert.equal(calls, 0);
-    await act(async () => root.render(createElement(StockLogo, { symbol: "TSLA:NASDAQ" })));
+    await act(async () => root.render(createElement(StockLogo, { symbol: "TSLA:NASDAQ", allowExternalLogo: true })));
     assert.equal(host.querySelector('img')?.getAttribute('src'), 'https://api.elbstream.com/logos/symbol/TSLA');
-    await act(async () => root.render(createElement(StockLogo, { symbol: "ABC:LSE" })));
+    await act(async () => root.render(createElement(StockLogo, { symbol: "ABC:LSE", allowExternalLogo: true })));
     assert.equal(host.querySelector('img'), null, 'Never substitute a US logo for a foreign ticker');
+    await act(async () => root.render(createElement(StockLogo, { symbol: "https://example.test/ticker", allowExternalLogo: true })));
+    assert.equal(host.querySelectorAll('img').length, 0, 'Never allow a symbol to supply an arbitrary URL');
   } finally {
     await act(async () => root.unmount());
     host.remove();
@@ -224,6 +251,8 @@ test("Stock Details keeps a real supplied quote when enrichment/history fail and
     await pause(120);
     assert.match(document.body.textContent!, /321.45/);
     assert.match(document.body.textContent!, /Test Tesla/);
+    assert.equal(document.querySelector(".market-stock-logo-symbol")?.textContent, "TSLA");
+    assert.equal(document.querySelectorAll(".market-stock-logo img, .stock-logo-attribution").length, 0);
     const loadInsights = Array.from(document.querySelectorAll('button')).find(button => button.textContent?.trim() === i18n.t('marketApi.loadInsights'));
     assert.ok(loadInsights);
     await act(async () => loadInsights.click());
@@ -251,10 +280,10 @@ test("chart clicks debounce to the selected period and cancel abandoned queued h
   const { StockDetailsPage } = await import("../src/market/StockDetailsPage.tsx");
   const { marketDataApi } = await import("../src/api/marketDataClient.ts");
   const original = { quote: marketDataApi.quote, history: marketDataApi.history };
-  const requests: Array<{ range?: string; signal: AbortSignal; complete: () => void }> = [];
+  const requests: Array<{ range?: string; latest?: boolean; signal: AbortSignal; complete: () => void }> = [];
   marketDataApi.quote = async () => { throw new Error("offline quote fixture"); };
   marketDataApi.history = (symbol, query, signal, range) => new Promise((resolve, reject) => {
-    requests.push({ range, signal: signal!, complete: () => resolve({ symbol, interval: query.interval, currency: 'USD', bars: [] }) });
+    requests.push({ range, latest: "latest" in query && query.latest === true, signal: signal!, complete: () => resolve({ symbol, interval: query.interval, currency: 'USD', bars: [] }) });
     signal!.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true });
   });
   const root = createRoot(document.getElementById("root")!);
@@ -280,42 +309,92 @@ test("chart clicks debounce to the selected period and cancel abandoned queued h
     assert.match(document.querySelector('.stock-price-chart')!.textContent!, new RegExp(i18n.t('marketApi.noHistory')));
     await pause(350);
     assert.equal(requests.length, 2, 'No polling or automatic retries');
+    await clickRange('1D');
+    await pause(350);
+    assert.equal(requests[2]?.range, '1D', 'an unavailable quote must not block the chart');
+    assert.equal(requests[2].latest, true);
   } finally {
     await act(async () => root.unmount());
     Object.assign(marketDataApi, original);
   }
 });
 
-test("read-only alert market search is debounced once and does not enable saving", async () => {
+test("a confirmed empty history is a status while a provider failure offers a retry", async () => {
   Object.assign(globalThis, { React: await import("react") });
-  const { default: AlertsPage } = await import("../src/alerts/AlertsPage.tsx");
+  await i18n.changeLanguage("en");
+  const { StockDetailsPage } = await import("../src/market/StockDetailsPage.tsx");
   const { marketDataApi } = await import("../src/api/marketDataClient.ts");
-  const original = marketDataApi.search;
-  let calls = 0;
-  marketDataApi.search = async () => { calls++; return [{ symbol: "TSLA", companyName: "Test Tesla", exchange: "NASDAQ", currency: "USD" }]; };
+  const original = { quote: marketDataApi.quote, history: marketDataApi.history };
+  marketDataApi.quote = async () => { throw new Error("offline quote fixture"); };
+  let historyCalls = 0;
+  marketDataApi.history = createMarketDataApi("", async () => {
+    historyCalls++;
+    return historyCalls === 1
+      ? Response.json({ error: "market_data_provider_rate_limited" }, { status: 503 })
+      : Response.json({ error: "market_data_history_unavailable" }, { status: 404 });
+  }).history;
   const root = createRoot(document.getElementById("root")!);
   try {
-    await act(async () => root.render(createElement(AlertsPage)));
-    assert.ok(document.querySelector('#create-alert-form'));
-    const input = document.querySelector('#create-alert-form input[aria-label]') as HTMLInputElement;
-    assert.ok(input);
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value')!.set!.call(input, 'tesla');
-      input.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
-    });
-    await pause(520);
-    assert.match(document.querySelector('#create-alert-form')!.textContent!, /Test Tesla/);
-    assert.equal(calls, 1);
-    await pause(1000);
-    assert.equal(calls, 1);
-    assert.ok(document.querySelector('#create-alert-form button.modal-primary[disabled]'));
+    await act(async () => root.render(createElement(StockDetailsPage, { requestedSymbol: 'AAPL', instrumentType: 'Common Stock', onBack() {} })));
+    await pause(350);
+    const chart = document.querySelector('.stock-price-chart')!;
+    const retry = chart.querySelector<HTMLButtonElement>('[role="alert"] button')!;
+    assert.ok(retry);
+    assert.match(chart.textContent!, /request limit/);
+    await act(async () => retry.click());
+    await pause(350);
+    assert.equal(chart.querySelector('[role="alert"]'), null);
+    assert.equal(chart.querySelector('[role="status"]')?.textContent, i18n.t('marketApi.noHistory'));
+    assert.equal(historyCalls, 2);
   } finally {
     await act(async () => root.unmount());
-    marketDataApi.search = original;
+    Object.assign(marketDataApi, original);
   }
 });
 
-test("Market filters search by asset class, resets pages, and opens a crypto pair with its type", async () => {
+test("alert market search is debounced, limits results to USD, and requires a selected stock and valid target", async t => {
+  Object.assign(globalThis, { React: await import("react") });
+  const { AlertForm } = await import("../src/alerts/AlertForm.tsx");
+  const { marketDataApi } = await import("../src/api/marketDataClient.ts");
+  const search = t.mock.method(marketDataApi, "search", async () => [
+    { symbol: "TSLA", companyName: "Test Tesla", exchange: "NASDAQ", currency: "USD" },
+    { symbol: "TSLA:TSX", companyName: "Test Canadian Listing", exchange: "TSX", currency: "CAD" },
+  ]);
+  const onSave = t.mock.fn<(terms: AlertTerms & { symbol: string }) => Promise<boolean>>(async () => true);
+  const root = createRoot(document.getElementById("root")!);
+  const fill = (selector: string, value: string) => act(async () => {
+    const input = document.querySelector<HTMLInputElement>(selector);
+    assert.ok(input, selector);
+    Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")!.set!.call(input, value);
+    input.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+  });
+  try {
+    await act(async () => root.render(createElement(AlertForm, {
+      editing: null, disabled: false, saving: false, onCancel: () => {}, onSave,
+    })));
+    const form = document.querySelector<HTMLFormElement>("#create-alert-form")!;
+    const submit = () => act(async () => form.querySelector<HTMLButtonElement>('button[type="submit"]')!.click());
+    await fill("#alert-market-search", "tesla");
+    await submit();
+    assert.equal(onSave.mock.callCount(), 0);
+    await pause(520);
+    assert.match(form.textContent!, /Test Tesla/);
+    assert.doesNotMatch(form.textContent!, /Test Canadian Listing/);
+    assert.equal(search.mock.callCount(), 1);
+    await act(async () => form.querySelector<HTMLButtonElement>(".alert-search-results button")!.click());
+    await submit();
+    assert.equal(onSave.mock.callCount(), 0);
+    await fill("#inline-alert-target", "180,1234");
+    await submit();
+    assert.deepEqual(onSave.mock.calls[0].arguments[0], { symbol: "TSLA", condition: "above", targetPrice: "180.1234" });
+    await pause(520);
+    assert.equal(search.mock.callCount(), 1);
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
+test("Market shows search results below the filters and restores discovery with the selected filter", async () => {
   Object.assign(globalThis, { React: await import("react") });
   await i18n.changeLanguage("en");
   const { MarketPage } = await import("../src/market/MarketPage.tsx");
@@ -330,7 +409,14 @@ test("Market filters search by asset class, resets pages, and opens a crypto pai
   const fixtures = { stocks, etfs: [etf], indices: [index], crypto: [crypto] };
   marketDataApi.browse = async category => fixtures[category];
   marketDataApi.search = async () => [...stocks, etf, crypto, indexedSearchResult];
-  marketDataApi.quote = async () => { throw new Error("No quote in this fixture"); };
+  const requests: string[] = [];
+  marketDataApi.quote = async symbol => {
+    requests.push(symbol);
+    const quote = marketQuote(symbol);
+    if (symbol === crypto.symbol) return { ...quote, price: 0.00000019, priceDecimal: '0.00000019' };
+    if (symbol === index.symbol) return { ...quote, currency: 'CNY' };
+    return quote;
+  };
   marketDataApi.movers = async () => ({ lastUpdated: null, gainers: [], losers: [], mostActive: [] });
   const opened: Array<[string, string | null | undefined]> = [];
   const root = createRoot(document.getElementById("root")!);
@@ -346,15 +432,41 @@ test("Market filters search by asset class, resets pages, and opens a crypto pai
     await act(async () => root.render(createElement(MarketPage, { onOpenStock: (symbol, type) => opened.push([symbol, type]) })));
     await pause();
     const searchInput = document.querySelector<HTMLInputElement>(".market-search-bar input")!;
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")!.set!.call(searchInput, "test");
+    const query = (value: string) => act(async () => {
+      Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")!.set!.call(searchInput, value);
       searchInput.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
     });
+    const panel = document.querySelector(".market-results-panel")!;
+    const filters = document.querySelector(".market-filter-row")!;
+    const discoveryCards = () => document.querySelectorAll(".market-overview-card").length;
+    assert.equal(discoveryCards(), 3);
+    await pause();
+    assert.equal(requests.length, 10, "featured and catalogue rows share the same quotes");
+    assert.deepEqual(new Set(requests), new Set(symbols()), "the catalogue only requests the current page");
+    requests.length = 0;
+
+    await query("test");
+    assert.equal(discoveryCards(), 0, "discovery is removed as soon as a query is entered");
+    assert.ok(filters.nextElementSibling === panel, "results are directly after the filters");
+    assert.equal(panel.querySelector("h2")?.textContent, i18n.t("market.searchResults"));
+    assert.equal(panel.querySelector('[role="status"]')?.textContent, i18n.t("marketApi.loading"));
     await pause(520);
     assert.equal(symbols().length, 10);
+    await pause();
+    assert.deepEqual(new Set(requests), new Set(symbols()), "search quotes only the current result page");
+    requests.length = 0;
     await act(async () => document.querySelectorAll<HTMLButtonElement>(".market-page-arrow")[1].click());
     assert.deepEqual(symbols(), ["STOCK11", etf.symbol, crypto.symbol, indexedSearchResult.symbol, index.symbol]);
+    await pause();
+    assert.deepEqual(new Set(requests), new Set(symbols()));
+    const table = panel.querySelector(".market-results-table")!;
+    assert.match(table.textContent!, /\$0\.00000019/);
+    assert.match(table.textContent!, /-0\.40%/);
+    const indexRow = [...table.querySelectorAll("tbody tr")].find(row => row.querySelector("strong")?.textContent === index.symbol)!;
+    assert.equal(indexRow.children[3].textContent, 'CNY', "the quote supplies the currency actually used");
 
+    await filter("Stocks");
+    assert.deepEqual(symbols(), stocks.slice(0, 10).map(stock => stock.symbol));
     await filter("ETFs");
     assert.deepEqual(symbols(), [etf.symbol]);
     await filter("Indices");
@@ -365,6 +477,106 @@ test("Market filters search by asset class, resets pages, and opens a crypto pai
     assert.deepEqual(symbols(), [crypto.symbol]);
     await act(async () => document.querySelector<HTMLButtonElement>(".market-results-table .market-symbol-cell")!.click());
     assert.deepEqual(opened, [[crypto.symbol, crypto.instrumentType]]);
+
+    await query("   ");
+    assert.equal(discoveryCards(), 3, "clearing the query restores all discovery cards");
+    assert.equal(panel.querySelector("h2")?.textContent, i18n.t("market.availableAssets"));
+    assert.equal(document.querySelector('.market-filter-tab[aria-pressed="true"]')?.textContent, "Crypto");
+    assert.deepEqual(symbols(), [crypto.symbol]);
+  } finally {
+    await act(async () => root.unmount());
+    Object.assign(marketDataApi, original);
+  }
+});
+
+test("Market ranks exact NVIDIA names and tickers ahead of partial matches while keeping listings distinct", async () => {
+  Object.assign(globalThis, { React: await import("react") });
+  await i18n.changeLanguage("en");
+  const { MarketPage } = await import("../src/market/MarketPage.tsx");
+  const { marketDataApi } = await import("../src/api/marketDataClient.ts");
+  const original = { browse: marketDataApi.browse, search: marketDataApi.search, movers: marketDataApi.movers };
+  const warrant = { symbol: "FD8PTX:MTA", companyName: "Put Warrant on NVIDIA Corp.", exchange: "MTA", currency: "EUR", instrumentType: "Warrant" };
+  const italian = { symbol: "4NVDA:MTA", companyName: "NVIDIA", exchange: "MTA", currency: "EUR", instrumentType: "Common Stock" };
+  const nasdaq = { symbol: "NVDA:NASDAQ", companyName: "NVIDIA Corporation", exchange: "NASDAQ", currency: "USD", instrumentType: "Common Stock" };
+  const toronto = { symbol: "NVDA:TSX", companyName: "Nvidia Corporation", exchange: "TSX", currency: "CAD", instrumentType: "Depositary Receipt" };
+  const etf = { symbol: "NVDX:NASDAQ", companyName: "NVIDIA Leveraged ETF", exchange: "NASDAQ", currency: "USD", instrumentType: "ETF" };
+  const terms: string[] = [];
+  marketDataApi.browse = async () => [];
+  marketDataApi.search = async term => {
+    terms.push(term);
+    if (term.includes(":")) return [];
+    return [italian, warrant, etf, toronto, nasdaq, nasdaq];
+  };
+  marketDataApi.movers = async () => ({ lastUpdated: null, gainers: [], losers: [], mostActive: [] });
+  const root = createRoot(document.getElementById("root")!);
+  const symbols = () => [...document.querySelectorAll(".market-results-table .market-symbol-cell strong")].map(node => node.textContent);
+  try {
+    await act(async () => root.render(createElement(MarketPage, { onOpenStock() {} })));
+    const input = document.querySelector<HTMLInputElement>(".market-search-bar input")!;
+    const query = async (value: string) => {
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")!.set!.call(input, value);
+        input.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+      });
+      await pause(520);
+    };
+
+    await query("   nViDiA  ");
+    assert.deepEqual(symbols(), [nasdaq.symbol, italian.symbol, toronto.symbol, etf.symbol, warrant.symbol]);
+    await query("NVIDIA");
+    assert.deepEqual(terms, ["NVIDIA"], "case and whitespace changes reuse the same search");
+    await query("  NVIDIA   Corporation ");
+    assert.equal(terms.at(-1), "NVIDIA CORPORATION");
+    assert.equal(symbols()[0], nasdaq.symbol);
+    await query("NVDA");
+    assert.deepEqual(symbols().slice(0, 2), [nasdaq.symbol, toronto.symbol]);
+    await query(" nvda : tsx ");
+    assert.equal(terms.at(-1), "NVDA", "an exchange qualifier reuses the provider lookup for the ticker");
+    assert.equal(symbols()[0], toronto.symbol);
+    await query("NVID");
+    assert.ok(symbols().indexOf(etf.symbol) < symbols().indexOf(warrant.symbol), "a name prefix outranks an internal match");
+  } finally {
+    await act(async () => root.unmount());
+    Object.assign(marketDataApi, original);
+  }
+});
+
+test("Market distinguishes empty results, an unavailable API, and the upstream credit limit", async () => {
+  Object.assign(globalThis, { React: await import("react") });
+  await i18n.changeLanguage("en");
+  const { MarketPage } = await import("../src/market/MarketPage.tsx");
+  const { marketDataApi } = await import("../src/api/marketDataClient.ts");
+  const original = { browse: marketDataApi.browse, search: marketDataApi.search, movers: marketDataApi.movers };
+  const api = createMarketDataApi("https://stocklab.example.test", async input => {
+    const term = new URL(String(input)).searchParams.get("query")?.toLowerCase();
+    if (term === "empty") return Response.json([]);
+    if (term === "quota") return Response.json({ error: "market_data_provider_rate_limited" }, { status: 503 });
+    return Response.json({ error: "market_data_provider_unavailable" }, { status: 503 });
+  });
+  marketDataApi.search = api.search;
+  marketDataApi.browse = async () => [];
+  marketDataApi.movers = async () => ({ lastUpdated: null, gainers: [], losers: [], mostActive: [] });
+  const root = createRoot(document.getElementById("root")!);
+  try {
+    await act(async () => root.render(createElement(MarketPage, { onOpenStock() {} })));
+    const panel = document.querySelector(".market-results-panel")!;
+    const input = document.querySelector<HTMLInputElement>(".market-search-bar input")!;
+    for (const [term, message] of [["empty", "market.noAssetsFound"], ["offline", "marketApi.unavailable"], ["quota", "marketApi.providerRateLimited"]]) {
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")!.set!.call(input, term);
+        input.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+      });
+      await pause(520);
+      assert.equal(document.querySelectorAll(".market-overview-grid").length, 0);
+      assert.ok(document.querySelector(".market-filter-row")?.nextElementSibling === panel);
+      if (term === "empty") {
+        assert.equal(panel.querySelector(".market-empty-state")?.textContent?.trim(), i18n.t(message));
+        assert.equal(panel.querySelectorAll('[role="alert"]').length, 0);
+      } else {
+        assert.equal(panel.querySelector('[role="alert"] p')?.textContent, i18n.t(message));
+        assert.equal(panel.querySelectorAll(".market-empty-state").length, 0);
+      }
+    }
   } finally {
     await act(async () => root.unmount());
     Object.assign(marketDataApi, original);
@@ -380,17 +592,16 @@ for (const mode of ["partial", "total"] as const) {
     const { MarketDataError } = await import("../src/api/marketDataApi.ts");
     const original = { browse: marketDataApi.browse, quote: marketDataApi.quote, logo: marketDataApi.logo, movers: marketDataApi.movers };
     let recovered = false;
+    const requests: string[] = [];
     marketDataApi.browse = async category => category === "stocks"
       ? ["AAPL", "MSFT", "NVDA", "AMZN", "GOOGL"].map(symbol => ({
           symbol, companyName: symbol, exchange: "NASDAQ", currency: "USD", instrumentType: "Common Stock",
         }))
       : [];
     marketDataApi.quote = async symbol => {
-      if (!recovered && (mode === "total" || symbol === "NVDA")) throw new MarketDataError(503);
-      return { symbol, name: "Real " + symbol, exchange: "NASDAQ", currency: "USD", price: 123.45, priceDecimal: '123.45',
-        change: null, changePercent: null, volume: null, asOfUtc: "2026-09-04T20:00:00Z", source: 'Mock',
-        open: null, high: null, low: null, previousClose: null, averageVolume: null,
-        isMarketOpen: false, fiftyTwoWeek: null };
+      requests.push(symbol);
+      if (!recovered && (mode === "total" || symbol === "NVDA")) throw new MarketDataError(503, mode === "partial");
+      return marketQuote(symbol);
     };
     marketDataApi.logo = async symbol => ({ symbol, pngUrl: null, svgUrl: null });
     marketDataApi.movers = async () => { throw new MarketDataError(503); };
@@ -399,22 +610,28 @@ for (const mode of ["partial", "total"] as const) {
       await act(async () => root.render(createElement(MarketPage, { onOpenStock() {} })));
       await pause();
       const popular = document.querySelector(".market-overview-card-popular")!;
+      const results = document.querySelector(".market-results-panel")!;
+      assert.equal(popular.querySelector(".market-stock-logo img")?.getAttribute("src"), "https://api.elbstream.com/logos/symbol/AAPL");
+      assert.equal(document.querySelector(".stock-logo-attribution a")?.getAttribute("href"), "https://elbstream.com");
       assert.equal(document.querySelectorAll('.market-overview-card-positive .market-overview-row, .market-overview-card-negative .market-overview-row').length, 0, 'Unavailable rankings never fall back to popular quotes');
-      assert.ok(popular.querySelector('[role="alert"]'));
+      assert.ok(results.querySelector('[role="alert"]'));
       assert.equal(popular.querySelectorAll(".market-stock-quote strong").length, 5);
       assert.doesNotMatch(popular.textContent!, /191.45|415.60|892.72/);
       if (mode === "partial") {
+        assert.ok(results.querySelector('[role="alert"]')?.textContent?.includes(i18n.t("marketApi.providerRateLimited")));
         assert.match(popular.textContent!, /123.45/);
         const failed = Array.from(popular.querySelectorAll(".market-overview-row")).find(row => row.textContent?.includes("NVDA"))!;
         assert.match(failed.textContent!, /unavailable/i);
         assert.doesNotMatch(failed.textContent!, /123.45/);
       } else assert.doesNotMatch(popular.textContent!, /123\.45/);
       recovered = true;
-      const retry = popular.querySelector('[role="alert"] button') as HTMLButtonElement;
+      requests.length = 0;
+      const retry = results.querySelector('[role="alert"] button') as HTMLButtonElement;
       assert.ok(retry);
       await act(async () => retry.click());
       await pause();
-      assert.equal(popular.querySelector('[role="alert"]'), null);
+      assert.equal(results.querySelector('[role="alert"]'), null);
+      assert.deepEqual(requests, mode === 'partial' ? ['NVDA'] : ['AAPL', 'MSFT', 'NVDA', 'AMZN', 'GOOGL']);
       assert.equal(popular.querySelectorAll(".market-overview-row").length, 5);
       assert.ok(Array.from(popular.querySelectorAll(".market-stock-quote strong")).every(node => node.textContent?.includes("123.45")));
       const quotedCells = [...document.querySelectorAll('.market-results-table td')].filter(cell => cell.textContent?.includes('123.45'));

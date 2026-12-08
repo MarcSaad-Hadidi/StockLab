@@ -1,6 +1,6 @@
 namespace StockLab.Application.Alerts;
 
-/// <summary>A detected condition for the triggering service to consume; no state has been persisted.</summary>
+/// <summary>The original quote observation and alert terms for a trigger recorded by this cycle.</summary>
 public sealed record PriceAlertMatch(
     Guid AlertId,
     Guid UserId,

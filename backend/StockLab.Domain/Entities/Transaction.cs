@@ -16,4 +16,6 @@ public sealed class Transaction
     public decimal ExecutionPrice { get; set; }
     public decimal TotalAmount { get; set; }
     public DateTime ExecutedAtUtc { get; set; }
+    public string? QuoteSource { get; set; }
+    public DateTimeOffset? QuoteObservedAtUtc { get; set; }
 }

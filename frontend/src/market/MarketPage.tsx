@@ -1,12 +1,13 @@
-import { useCallback, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { marketDataApi } from "../api/marketDataClient";
 import type { StockSearchResult } from "../api/marketDataApi";
 import { MarketShell } from "./MarketShell";
 import { MarketIcon } from "./marketIcons";
-import { StockLogo } from "./StockLogo";
-import { assetCategories, canWatchSymbol, loadFeaturedQuotes, loadMarketCatalog, matchesAssetFilter, type MarketAssetFilter } from "./marketData";
-import { money } from "./stockDetailsData";
+import { LogoAttribution, StockLogo } from "./StockLogo";
+import { assetCategories, canWatchSymbol, loadMarketCatalog, parseMarketSearch, rankMarketSearchResults, type MarketAssetFilter } from "./marketData";
+import { formatQuotePrice, money } from "./stockDetailsData";
+import { useMarketQuotes } from "./useMarketQuotes";
 import { useMarketRequest } from "./useMarketRequest";
 import { MarketRequestStatus } from "./MarketRequestStatus";
 import { localeForLanguage, formatSignedPercent } from "../i18n/formatters";
@@ -15,27 +16,25 @@ import { WatchlistFeedback } from "../watchlist/WatchlistFeedback";
 import { getAuthSession } from "../auth/authStorage";
 import { MarketDataProvenance } from '../components/market-data/MarketDataProvenance';
 
+const noAssets: StockSearchResult[] = [];
+
 export function MarketPage({
   onOpenStock,
 }: {
   onOpenStock: (symbol: string, instrumentType?: string | null) => void;
 }) {
   const { t, i18n } = useTranslation();
+  const locale = localeForLanguage(i18n.language);
   const [query, setQuery] = useState("");
   const [page, setPage] = useState(1);
   const [assetFilter, setAssetFilter] = useState<MarketAssetFilter>("all");
-  const assetTerm = query.trim();
+  const { term: assetTerm, lookup } = useMemo(() => parseMarketSearch(query), [query]);
   const isSearching = assetTerm.length > 0;
   const loadCatalog = useCallback(
     (signal: AbortSignal) => loadMarketCatalog(assetFilter, marketDataApi.browse, signal),
     [assetFilter],
   );
   const catalog = useMarketRequest(assetFilter, loadCatalog);
-  const loadPopular = useCallback(
-    (signal: AbortSignal) => loadFeaturedQuotes(catalog.data?.assets ?? [], marketDataApi.quote, signal),
-    [catalog.data],
-  );
-  const popular = useMarketRequest(assetFilter, loadPopular, Boolean(catalog.data?.assets.length));
   const loadMovers = useCallback(
     (signal: AbortSignal) => marketDataApi.movers(signal),
     [],
@@ -52,21 +51,22 @@ export function MarketPage({
     if (success && sessionToken) setWatchlistNotice({ symbol, key: removing ? 'watchlist.removedToast' : 'watchlist.addedToast', sessionToken });
   }
   const load = useCallback(
-    (signal: AbortSignal) => marketDataApi.search(assetTerm, signal),
-    [assetTerm],
+    (signal: AbortSignal) => marketDataApi.search(lookup, signal),
+    [lookup],
   );
-  const search = useMarketRequest(assetTerm, load, isSearching, 450);
+  const search = useMarketRequest(lookup, load, isSearching, 450);
   const loadIndices = useCallback(
-    (signal: AbortSignal) => marketDataApi.browse("indices", signal, assetTerm),
-    [assetTerm],
+    (signal: AbortSignal) => marketDataApi.browse("indices", signal, lookup),
+    [lookup],
   );
-  const indexSearch = useMarketRequest(assetTerm, loadIndices,
+  const indexSearch = useMarketRequest(lookup, loadIndices,
     isSearching && (assetFilter === "all" || assetFilter === "indices"), 450);
-  const matches = [...(search.data ?? []), ...(indexSearch.data ?? [])]
-    .filter(asset => matchesAssetFilter(asset, assetFilter));
-  const results = isSearching
-    ? [...new Map(matches.map(asset => [asset.symbol, asset])).values()]
-    : catalog.data?.assets ?? [];
+  const rankedResults = useMemo(
+    () => rankMarketSearchResults([...(search.data ?? []), ...(indexSearch.data ?? [])], assetTerm, assetFilter),
+    [search.data, indexSearch.data, assetTerm, assetFilter],
+  );
+  const catalogAssets = catalog.data?.assets ?? noAssets;
+  const results = isSearching ? rankedResults : catalogAssets;
   const openAsset = (asset: StockSearchResult) => onOpenStock(asset.symbol, asset.instrumentType);
   const rankedMovers = (positive: boolean) =>
     (positive ? movers.data?.gainers ?? [] : movers.data?.losers ?? [])
@@ -74,6 +74,15 @@ export function MarketPage({
       .sort((a, b) => positive ? b.changePercent - a.changePercent : a.changePercent - b.changePercent);
   const pages = Math.max(1, Math.ceil(results.length / 10));
   const visiblePage = Math.min(page, pages);
+  const visibleAssets = useMemo(() => results.slice((visiblePage - 1) * 10, visiblePage * 10), [results, visiblePage]);
+  const featuredAssets = useMemo(() => catalogAssets.slice(0, 5), [catalogAssets]);
+  const visibleFeaturedAssets = isSearching ? noAssets : featuredAssets;
+  const quoteSymbols = useMemo(
+    () => [...new Set([...visibleAssets, ...visibleFeaturedAssets].map(asset => asset.symbol))],
+    [visibleAssets, visibleFeaturedAssets],
+  );
+  const { quotes, ...quoteStatus } = useMarketQuotes(quoteSymbols);
+
   return (
     <MarketShell>
       <section aria-labelledby="market-title" className="market-intro">
@@ -112,7 +121,7 @@ export function MarketPage({
           ))}
         </div>
       </div>
-      <div className="market-overview-grid">
+      {!isSearching && <div className="market-overview-grid">
         <section className="market-overview-card market-overview-card-popular">
           <div className="market-overview-heading">
             <h2>
@@ -122,12 +131,8 @@ export function MarketPage({
           <div className="market-overview-list">
             <MarketRequestStatus {...catalog} />
             {catalog.data?.partial && <MarketRequestStatus loading={false} error="marketApi.partialCatalog" retry={catalog.retry} />}
-            <MarketRequestStatus {...popular} />
-            {popular.data?.some((item) => item.failed) && (
-              <MarketRequestStatus loading={false} error="marketApi.partialQuotes" retry={popular.retry} />
-            )}
-            {catalog.data?.assets.slice(0, 5).map((asset) => {
-              const item = popular.data?.find(row => row.symbol === asset.symbol);
+            {featuredAssets.map((asset) => {
+              const item = quotes.get(asset.symbol);
               return (
                 <button
                   className="market-overview-row"
@@ -135,19 +140,13 @@ export function MarketPage({
                   type="button"
                   onClick={() => openAsset(asset)}
                 >
-                  <StockLogo symbol={asset.symbol} instrumentType={asset.instrumentType} />
+                  <StockLogo allowExternalLogo symbol={asset.symbol} instrumentType={asset.instrumentType} />
                   <span className="market-stock-copy">
                     <strong>{asset.symbol}</strong>
-                    <small>{item?.failed ? t("marketApi.quoteUnavailable") : asset.companyName}</small>
+                    <small>{item?.error ? t("marketApi.quoteUnavailable") : asset.companyName}</small>
                   </span>
                   <div className="market-stock-quote">
-                    <strong>
-                      {money(
-                        item?.quote?.price,
-                        item?.quote?.currency ?? null,
-                        localeForLanguage(i18n.language),
-                      )}
-                    </strong>
+                    <strong>{formatQuotePrice(item?.quote, locale)}</strong>
                     <span
                       className={
                         (item?.quote?.changePercent ?? 0) >= 0
@@ -197,7 +196,7 @@ export function MarketPage({
                     type="button"
                     onClick={() => onOpenStock(stock.symbol)}
                   >
-                    <StockLogo symbol={stock.symbol} />
+                    <StockLogo allowExternalLogo symbol={stock.symbol} />
                     <span className="market-stock-copy">
                       <strong>{stock.symbol}</strong>
                       <small>{stock.symbol}</small>
@@ -207,7 +206,7 @@ export function MarketPage({
                         {money(
                           stock.price,
                           "USD",
-                          localeForLanguage(i18n.language),
+                          locale,
                         )}
                       </strong>
                       <span
@@ -225,7 +224,7 @@ export function MarketPage({
             </div>
           </section>
         ))}
-      </div>
+      </div>}
       <section
         className="market-results-panel"
         aria-label={t("market.searchLabel")}
@@ -236,6 +235,7 @@ export function MarketPage({
         </div>
         <MarketRequestStatus {...search} />
         <MarketRequestStatus {...indexSearch} label={assetFilter === "all" ? "market.filters.indices" : undefined} />
+        <MarketRequestStatus {...quoteStatus} label="marketApi.quotes" />
 
         {results.length === 0 && (isSearching
           ? !search.loading && !indexSearch.loading && !search.error && !indexSearch.error
@@ -260,8 +260,10 @@ export function MarketPage({
                   </tr>
                 </thead>
                 <tbody>
-                  {results.slice((visiblePage - 1) * 10, visiblePage * 10).map((stock) => {
-                    const quote = popular.data?.find(item => item.symbol === stock.symbol)?.quote;
+                  {visibleAssets.map((stock) => {
+                    const item = quotes.get(stock.symbol);
+                    const quote = item?.quote;
+                    const change = quote?.changePercent;
                     const watchable = canWatchSymbol(stock.symbol);
                     return (
                       <tr key={stock.symbol}>
@@ -271,7 +273,7 @@ export function MarketPage({
                             type="button"
                             onClick={() => openAsset(stock)}
                           >
-                            <StockLogo symbol={stock.symbol} instrumentType={stock.instrumentType} />
+                            <StockLogo allowExternalLogo symbol={stock.symbol} instrumentType={stock.instrumentType} />
                             <strong>{stock.symbol}</strong>
                           </button>
                         </td>
@@ -286,12 +288,14 @@ export function MarketPage({
                           </button>
                         </td>
                         <td>{stock.exchange ?? "—"}</td>
-                        <td>{stock.currency ?? "—"}</td>
-                        <td title={t("marketApi.priceOnDetails")}>
-                          {money(
-                            quote?.price,
-                            stock.currency,
-                            localeForLanguage(i18n.language),
+                        <td>{quote?.currency ?? stock.currency ?? "—"}</td>
+                        <td className="market-table-quote">
+                          <span>{item?.error ? t("marketApi.quoteUnavailable") : formatQuotePrice(quote, locale)}</span>
+                          {change != null && (
+                            <span className={`market-table-change ${change >= 0 ? "market-positive" : "market-negative"}`}
+                              title={t("market.columns.dailyChange")}>
+                              {formatSignedPercent(change)}
+                            </span>
                           )}
                           {quote && <MarketDataProvenance {...quote} compact />}
                         </td>
@@ -347,6 +351,7 @@ export function MarketPage({
           </>
         )}
       </section>
+      <LogoAttribution />
     </MarketShell>
   );
 }

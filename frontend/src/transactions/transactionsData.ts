@@ -1,8 +1,10 @@
+import type { PersistedQuoteProvenance } from '../api/marketDataApi'
+
 export type TransactionAction = 'BUY' | 'SELL'
 export type TransactionAssetType = 'Stock' | 'ETF' | 'Crypto'
 export type TransactionTypeFilter = 'All' | TransactionAssetType
 
-export type Transaction = {
+export type Transaction = PersistedQuoteProvenance & {
   id: string
   symbol: string
   company: string | null

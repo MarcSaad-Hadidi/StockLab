@@ -18,4 +18,6 @@ public sealed record PortfolioTransaction(
     decimal Quantity,
     decimal ExecutionPrice,
     decimal TotalAmount,
-    DateTime ExecutedAtUtc);
+    DateTime ExecutedAtUtc,
+    string? QuoteSource = null,
+    DateTimeOffset? QuoteObservedAtUtc = null);

@@ -2,14 +2,22 @@ import { Sidebar } from '../components/layout/Sidebar'
 import { TopBar } from '../components/layout/TopBar'
 import { formatCurrency, formatDate } from '../i18n/formatters'
 import { routeFor } from '../navigation/routes'
-import { clearAuthSession } from '../auth/authStorage'
+import { useLogout } from '../auth/useLogout'
 import { useTranslation } from 'react-i18next'
 import { useLanguageSaving } from '../i18n/languagePreference'
-import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
+import { useEffect, useId, useState, type FormEvent, type ReactNode } from 'react'
 import { useProfileData } from './useProfileData'
 import type { UpdateProfileRequest, UserProfile } from '../api/profileApi'
+import type { PreferenceKey } from '../api/preferencesApi'
+import { usePreferences } from '../preferences/preferencesContext'
+import { portfolioCurrencies } from '../api/preferencesApi'
+import { PortfolioCurrencyNotice } from '../portfolio/PortfolioCurrencyNotice'
+import { usePortfolioDisplay } from '../portfolio/usePortfolioDisplay'
 import { PasswordModal } from './PasswordModal'
 import './profile.css'
+
+// Keep the rendered feedback aligned with the HTML email field's format check.
+const emailPattern = /^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/i
 type IconName =
   | 'activity'
   | 'bell'
@@ -69,33 +77,62 @@ function Icon({ name, size = 18 }: { name: IconName; size?: number }) {
   return <svg aria-hidden="true" className="icon" height={size} viewBox="0 0 24 24" width={size}>{paths[name]}</svg>
 }
 
-function ProfileField({ label, value, editing = false, type = 'text', onChange, onEdit, disabled = false, error = false }: {
+function ProfileField({ label, value, editing = false, type = 'text', onChange, onEdit, disabled = false, error = false, validationMessage }: {
   label: string; value: string; editing?: boolean; type?: 'text' | 'email'
-  onChange?: (value: string) => void; onEdit?: () => void; disabled?: boolean; error?: boolean
+  onChange?: (value: string) => void; onEdit?: () => void; disabled?: boolean; error?: boolean; validationMessage?: string
 }) {
   const { t } = useTranslation()
+  const messageId = useId()
   return <div className="profile-info-row">
     <span className="profile-info-label">{label}</span>
-    {editing && onChange ? <input aria-invalid={error} aria-label={label} disabled={disabled}
-      maxLength={type === 'email' ? 254 : 100} onChange={event => onChange(event.target.value)}
-      required type={type} value={value} /> : <strong title={value}>{value}</strong>}
+    {editing && onChange ? <div>
+      <input aria-invalid={error || Boolean(validationMessage)} aria-label={label} disabled={disabled}
+        aria-describedby={validationMessage ? messageId : undefined}
+        maxLength={type === 'email' ? 254 : 100} onChange={event => onChange(event.target.value)}
+        required type={type} value={value} />
+      <div className="profile-field-error" id={messageId} aria-live="polite">{validationMessage}</div>
+    </div> : <strong title={value}>{value}</strong>}
     <button aria-label={t('common.editField', { field: label })} className="row-edit-button"
       disabled={disabled || !onEdit} onClick={onEdit} title={!onEdit ? t('businessData.unavailable') : undefined}
       type="button"><Icon name="edit" size={14} /></button>
   </div>
 }
 
-function UnavailablePreference({ label, description }: { label: string; description: string }) {
+function PreferenceControl({ preference }: { preference: PreferenceKey }) {
   const { t } = useTranslation()
-  return <div className="preference-row"><div><strong>{label}</strong><small>{description}</small></div>
-    <span aria-label={t('businessData.unavailable')} className="profile-unavailable">—</span></div>
+  const preferences = usePreferences()
+  const label = `profile.${preference}`
+  const descriptionId = `preference-${preference}-description`
+  return <label className="preference-row preference-toggle">
+    <span><strong>{t(label)}</strong><small id={descriptionId}>{t(`${label}Description`)}</small></span>
+    <input type="checkbox" role="switch" aria-label={t(label)} aria-describedby={descriptionId}
+      checked={preferences?.values?.[preference] ?? false}
+      disabled={!preferences?.values || preferences.status === 'loading' || preferences.status === 'saving'}
+      onChange={event => preferences?.save(preference, event.target.checked)} />
+  </label>
+}
+
+function PreferenceFeedback() {
+  const { t } = useTranslation()
+  const preferences = usePreferences()
+  if (!preferences || preferences.status === 'idle') return null
+  const { status, retry } = preferences
+  const error = status === 'loadError' || status === 'saveError' || status === 'conflict'
+  return <div className={error ? 'profile-feedback form-error' : 'profile-feedback'}
+    role={error ? 'alert' : 'status'}>
+    <p>{t(`profile.preferenceStatus.${status}`)}</p>
+    {status === 'loadError' && <button type="button" className="cancel-button" onClick={retry}>{t('marketApi.retry')}</button>}
+  </div>
 }
 
 export default function ProfilePage() {
   const { i18n, t } = useTranslation()
   useEffect(() => { document.title = `${t('profile.title')} | StockLab` }, [i18n.language, t])
   const { profile, capital, loading, loadError, saveError, fieldErrors, saving, sessionWarning, save, saveLanguage, reload, clearSaveErrors } = useProfileData()
+  const preferences = usePreferences()
+  const display = usePortfolioDisplay(capital?.currency)
   const languageSaving = useLanguageSaving(profile?.id)
+  const { pending: logoutPending, failed: logoutFailed, logout } = useLogout('profile')
   const [languageAttempted, setLanguageAttempted] = useState(false)
   const [languageSaved, setLanguageSaved] = useState<{ userId: string; language: UserProfile['preferredLanguage'] } | null>(null)
   const [draft, setDraft] = useState<UpdateProfileRequest>({ displayName: '', email: '' })
@@ -109,6 +146,12 @@ export default function ProfilePage() {
   const canEdit = profile !== null && !loading && !saving && !languageSaving && loadError === null
   const nameError = Object.keys(fieldErrors).some(key => key.toLowerCase() === 'displayname')
   const emailError = saveError === 'email_already_registered' || Object.keys(fieldErrors).some(key => key.toLowerCase() === 'email')
+  const nameMessage = draft.displayName.trim() ? undefined : t('profile.validation.nameRequired')
+  const trimmedEmail = draft.email.trim()
+  const emailMessage = trimmedEmail
+    ? emailPattern.test(trimmedEmail) ? undefined : t('profile.validation.emailInvalid')
+    : t('profile.validation.emailRequired')
+  const canSave = canEdit && editing && !nameMessage && !emailMessage
 
   const openPassword = () => {
     if (!canEdit) return
@@ -125,12 +168,10 @@ export default function ProfilePage() {
   }
   const saveProfile = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
-    if (!canEdit || !draft.displayName.trim()) return
+    if (!canSave) return
     setSaved(false)
     if (await save(draft)) { setEditingProfile(null); setSaved(true) }
   }
-  const logout = () => { clearAuthSession(); window.location.assign(routeFor('logout')) }
-
   return <div className="profile-page stocklab-layout">
     <Sidebar open={sidebarOpen} onClose={() => setSidebarOpen(false)} languageDisabled={editing || passwordOpen} />
     <main className="profile-main">
@@ -143,19 +184,22 @@ export default function ProfilePage() {
             : <button className="cancel-button" onClick={() => { setEditingProfile(null); setSaved(false); reload() }} type="button">{t('marketApi.retry')}</button>}
         </div>}
         {sessionWarning && <p className="profile-feedback form-error" role="alert">{t('profile.sessionWarning')}</p>}
+        {logoutFailed && <p className="profile-feedback form-error" role="alert">{t('common.logout.failed')}</p>}
         <section aria-labelledby="profile-summary-title" className="profile-summary-card">
           <div className="summary-identity"><div><h1 id="profile-summary-title" title={profile?.displayName}>{profile?.displayName ?? '—'}</h1><p title={profile?.email}>{profile?.email ?? '—'}</p></div></div>
           <div className="summary-details">
             <div><span>{t('profile.memberSince')}</span><strong>{profile ? formatDate(profile.createdAtUtc) : '—'}</strong></div>
             <div><span>{t('profile.accountCreated')}</span><strong>{profile ? formatDate(profile.createdAtUtc) : '—'}</strong></div>
-            <div><span>{t('profile.initialCapital')}</span><strong>{formatCurrency(capital?.initialCapital, i18n.language, 2, capital?.currency)}</strong></div>
+            <div><span>{t('profile.initialCapital')}</span><strong>{formatCurrency(display.amount(capital?.initialCapital), i18n.language, 2, display.currency)}</strong></div>
             <div><span>{t('profile.accountStatus')}</span><strong title={t('businessData.unavailable')}>—</strong></div>
           </div>
           <div className="summary-actions">
-            {editing ? <button key="save" className="summary-primary" disabled={!canEdit || !draft.displayName.trim()} form="profile-form" type="submit"><Icon name="edit" size={14} />{t(saving ? 'profile.saving' : 'profile.saveProfile')}</button>
+            {editing ? <button key="save" className="summary-primary" disabled={!canSave} form="profile-form" type="submit"><Icon name="edit" size={14} />{t(saving ? 'profile.saving' : 'profile.saveProfile')}</button>
               : <button key="edit" className="summary-primary" disabled={!canEdit} onClick={beginEditing} type="button"><Icon name="edit" size={14} />{t('profile.editProfile')}</button>}
             <button className="summary-secondary" disabled={!canEdit} onClick={openPassword} type="button"><Icon name="lock" size={14} />{t('profile.changePassword')}</button>
-            <button className="summary-logout" onClick={logout} type="button"><Icon name="logout" size={14} />{t('profile.logOut')}</button>
+            <button className="summary-logout" disabled={logoutPending} onClick={logout} type="button">
+              <Icon name="logout" size={14} />{t(logoutPending ? 'common.logout.pending' : 'profile.logOut')}
+            </button>
           </div>
         </section>
         <div className="profile-grid">
@@ -163,9 +207,9 @@ export default function ProfilePage() {
             <div className="panel-heading"><div><h2 id="personal-info-title">{t('profile.personalInformation')}</h2><p>{t('profile.personalInformationDescription')}</p></div></div>
             <form id="profile-form" onSubmit={saveProfile}>
               <div className="profile-info-list">
-                <ProfileField disabled={!canEdit} editing={editing && profile !== null} error={nameError} label={t('profile.fullName')}
+                <ProfileField disabled={!canEdit} editing={editing && profile !== null} error={nameError} label={t('profile.fullName')} validationMessage={nameMessage}
                   onChange={displayName => { clearSaveErrors('displayName'); setDraft(current => ({ ...current, displayName })) }} onEdit={beginEditing} value={editing && profile ? draft.displayName : profile?.displayName ?? '—'} />
-                <ProfileField disabled={!canEdit} editing={editing && profile !== null} error={emailError} label={t('profile.emailAddress')}
+                <ProfileField disabled={!canEdit} editing={editing && profile !== null} error={emailError} label={t('profile.emailAddress')} validationMessage={emailMessage}
                   onChange={email => { clearSaveErrors('email'); setDraft(current => ({ ...current, email })) }} onEdit={beginEditing} type="email" value={editing && profile ? draft.email : profile?.email ?? '—'} />
                 <ProfileField disabled={!canEdit} label={t('profile.password')} onEdit={openPassword} value={profile ? '••••••••••••' : '—'} />
                 <ProfileField label={t('profile.phoneNumber')} value="—" />
@@ -177,7 +221,7 @@ export default function ProfilePage() {
               </div>}
               {editing && profile && <div className="form-actions">
                 <button className="cancel-button" disabled={saving} onClick={() => { setEditingProfile(null); setSaved(false) }} type="button">{t('common.cancel')}</button>
-                <button className="modal-primary" disabled={!canEdit || !draft.displayName.trim()} type="submit">{t(saving ? 'profile.saving' : 'common.saveChanges')}</button>
+                <button className="modal-primary" disabled={!canSave} type="submit">{t(saving ? 'profile.saving' : 'common.saveChanges')}</button>
               </div>}
               {saved && profile && <p className="profile-saved" role="status">{t('profile.profileSavedToast')}</p>}
             </form>
@@ -200,12 +244,26 @@ export default function ProfilePage() {
                   <option disabled value="">—</option><option value="en">English</option><option value="fr">Français</option>
                 </select><Icon name="chevron-down" size={12} /></span>
               </div>
-              <UnavailablePreference description={t('profile.emailNotificationsDescription')} label={t('profile.emailNotifications')} />
-              <UnavailablePreference description={t('profile.tradeAlertsDescription')} label={t('profile.tradeAlerts')} />
-              <UnavailablePreference description={t('profile.marketingCommunicationsDescription')} label={t('profile.marketingCommunications')} />
-              <div className="preference-row select-row"><div><strong>{t('profile.accountCurrency')}</strong><small>{t('profile.accountCurrencyDescription')}</small></div><strong>{capital?.currency ?? '—'}</strong></div>
-              <UnavailablePreference description={t('profile.darkModeDescription')} label={t('profile.darkMode')} />
+              <PreferenceControl preference="emailNotifications" />
+              <PreferenceControl preference="tradeAlerts" />
+              <PreferenceControl preference="marketingCommunications" />
+              <div className="preference-row select-row">
+                <div><label htmlFor="profile-portfolio-currency"><strong>{t('profile.accountCurrency')}</strong></label><small id="profile-currency-description">{t('profile.accountCurrencyDescription')}</small></div>
+                <span className="currency-select"><select id="profile-portfolio-currency" aria-describedby="profile-currency-description"
+                  disabled={!preferences?.values || preferences.status === 'loading' || preferences.status === 'saving'}
+                  value={preferences?.values?.portfolioCurrency ?? ''}
+                  onChange={event => {
+                    const currency = event.target.value
+                    if (currency === 'USD' || currency === 'CAD') preferences?.saveCurrency(currency)
+                  }}>
+                  <option disabled value="">—</option>
+                  {portfolioCurrencies.map(currency => <option key={currency} value={currency}>{currency}</option>)}
+                </select><Icon name="chevron-down" size={12} /></span>
+              </div>
+              <PreferenceControl preference="darkMode" />
             </div>
+            <PreferenceFeedback />
+            <PortfolioCurrencyNotice />
             {languageAttempted && saving && <p className="profile-feedback" role="status">{t('profile.saving')}</p>}
             {languageAttempted && saveError && <div className="profile-feedback form-error" role="alert" data-language-feedback>
               <p>{t(`profile.errors.${saveError}`)}</p>

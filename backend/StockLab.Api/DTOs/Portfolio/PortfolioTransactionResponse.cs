@@ -8,4 +8,6 @@ public sealed record PortfolioTransactionResponse(
     string Quantity,
     string ExecutionPrice,
     string TotalAmount,
-    DateTime ExecutedAtUtc);
+    DateTime ExecutedAtUtc,
+    string? QuoteSource,
+    DateTimeOffset? QuoteObservedAtUtc);

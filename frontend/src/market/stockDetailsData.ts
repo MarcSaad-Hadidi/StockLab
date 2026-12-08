@@ -1,5 +1,5 @@
-import type { HistoryQuery, StockHistory } from "../api/marketDataApi.ts";
-import { isCalculatedAmount, isPositiveAmount } from '../api/decimalAmount';
+import type { HistoryQuery, StockHistory, StockQuote } from "../api/marketDataApi.ts";
+import { isCalculatedAmount, isPositiveAmount, isPositiveOperand } from '../api/decimalAmount';
 import { normalizeOperand, tradeProduct } from '../api/decimalMath';
 export const chartRanges = [
   "1D",
@@ -27,11 +27,16 @@ export function historyQuery(
   const to = new Date(now);
   const from = new Date(now);
   if (range === "1D" || range === "5D") {
+    if (range === "1D") {
+      to.setUTCSeconds(0, 0);
+      from.setTime(to.getTime());
+    }
     from.setUTCDate(from.getUTCDate() - (range === "1D" ? 1 : 5));
     return {
       from: from.toISOString(),
       to: to.toISOString(),
       interval: range === "1D" ? "Minute" : "Hour",
+      ...(range === "1D" ? { latest: true } : {}),
     };
   }
   // Calendar boundaries are date strings, never synthetic bar timestamps.
@@ -103,7 +108,7 @@ export function money(
   locale: string,
   maximumFractionDigits = 2,
 ) {
-  if (value == null || (typeof value === 'string' ? !isCalculatedAmount(value) : !Number.isFinite(value))) return "—";
+  if (value == null || (typeof value === 'string' ? !isCalculatedAmount(value) && !isPositiveOperand(value) : !Number.isFinite(value))) return "—";
   return new Intl.NumberFormat(locale, {
     ...(currency && /^[A-Z]{3}$/.test(currency)
       ? { style: "currency", currency }
@@ -112,6 +117,10 @@ export function money(
     maximumFractionDigits,
   }).format(value as number);
 }
+export function formatQuotePrice(quote: StockQuote | undefined, locale: string) {
+  return money(quote?.priceDecimal, quote?.currency ?? null, locale, 28);
+}
+
 export function calculateTradeTotal(price: string, quantity: string) {
   const normalizedPrice = normalizeOperand(price, 4);
   const normalizedQuantity = normalizeOperand(quantity, 8);

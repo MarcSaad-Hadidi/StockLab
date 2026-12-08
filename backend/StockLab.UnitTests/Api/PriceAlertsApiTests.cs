@@ -26,6 +26,7 @@ public sealed class PriceAlertsApiTests
     [InlineData("POST", "/api/alerts")]
     [InlineData("PUT", "/api/alerts/00000000-0000-0000-0000-000000000001")]
     [InlineData("POST", "/api/alerts/00000000-0000-0000-0000-000000000001/disable")]
+    [InlineData("POST", "/api/alerts/00000000-0000-0000-0000-000000000001/enable")]
     [InlineData("DELETE", "/api/alerts/00000000-0000-0000-0000-000000000001")]
     public async Task Endpoints_require_authentication(string method, string path)
     {
@@ -59,6 +60,7 @@ public sealed class PriceAlertsApiTests
             ("POST", "/api/alerts", """{"symbol":"AAPL","condition":"Above","targetPrice":250}"""),
             ("PUT", $"/api/alerts/{id}", """{"condition":"Below","targetPrice":180}"""),
             ("POST", $"/api/alerts/{id}/disable", "{}"),
+            ("POST", $"/api/alerts/{id}/enable", "{}"),
             ("DELETE", $"/api/alerts/{id}", "{}")
         })
         {
@@ -96,8 +98,14 @@ public sealed class PriceAlertsApiTests
         Assert.Equal(expected, alert.GetProperty("condition").GetString());
         Assert.Equal(250.1235m, alert.GetProperty("targetPrice").GetDecimal());
         Assert.Equal("Active", alert.GetProperty("status").GetString());
+        var monitoring = alert.GetProperty("monitoring");
+        Assert.Equal("Disabled", monitoring.GetProperty("status").GetString());
+        Assert.Equal("WorkerDisabled", monitoring.GetProperty("reason").GetString());
+        Assert.Equal(JsonValueKind.Null, monitoring.GetProperty("lastSuccessfulCheckAtUtc").ValueKind);
         Assert.Null(alert.GetProperty("triggeredPrice").GetString());
         Assert.Null(alert.GetProperty("triggeredAtUtc").GetString());
+        Assert.Equal(JsonValueKind.Null, alert.GetProperty("quoteSource").ValueKind);
+        Assert.Equal(JsonValueKind.Null, alert.GetProperty("quoteObservedAtUtc").ValueKind);
         Assert.Equal(f.Clock.Now.UtcDateTime, alert.GetProperty("createdAtUtc").GetDateTime());
         Assert.Equal(f.Clock.Now.UtcDateTime, alert.GetProperty("updatedAtUtc").GetDateTime());
         Assert.EndsWith("Z", alert.GetProperty("createdAtUtc").GetString());
@@ -172,6 +180,8 @@ public sealed class PriceAlertsApiTests
     [InlineData("status", "\"Triggered\"")]
     [InlineData("triggeredPrice", "123")]
     [InlineData("triggeredAtUtc", "\"2026-10-04T00:00:00Z\"")]
+    [InlineData("quoteSource", "\"TwelveData\"")]
+    [InlineData("quoteObservedAtUtc", "\"2026-10-04T00:00:00Z\"")]
     [InlineData("createdAtUtc", "\"2026-10-04T00:00:00Z\"")]
     [InlineData("version", "\"AQ==\"")]
     [InlineData("currency", "\"CAD\"")]
@@ -266,6 +276,51 @@ public sealed class PriceAlertsApiTests
     }
 
     [Fact]
+    public async Task Decimal_text_preserves_fractional_targets_on_create_and_update()
+    {
+        await using var f = await PriceAlertsFixture.CreateAsync();
+        await VerifyDecimalTargetAsync(f, "250.1234", "180.1234");
+    }
+
+    internal static async Task VerifyDecimalTargetAsync(PriceAlertsFixture f, string initialPrice, string updatedPrice)
+    {
+        using var create = await SendAsync(f.Client, "POST", "/api/alerts", f.TokenA,
+            JsonSerializer.Serialize(new { symbol = "AAPL", condition = "Above", targetPrice = initialPrice }));
+        Assert.Equal(HttpStatusCode.Created, create.StatusCode);
+        var alert = await BodyAsync(create);
+        Assert.Equal(initialPrice, alert.GetProperty("targetPriceDecimal").GetString());
+        var id = alert.GetProperty("id").GetGuid();
+        using var update = await SendAsync(f.Client, "PUT", $"/api/alerts/{id}", f.TokenA,
+            JsonSerializer.Serialize(new { condition = "Below", targetPrice = updatedPrice }));
+        Assert.Equal(HttpStatusCode.OK, update.StatusCode);
+        Assert.Equal(updatedPrice, (await BodyAsync(update)).GetProperty("targetPriceDecimal").GetString());
+        Assert.Equal(updatedPrice,
+            Assert.Single(await GetAlertsAsync(f, f.TokenA)).GetProperty("targetPriceDecimal").GetString());
+    }
+
+    [Fact]
+    public async Task Enable_restores_a_disabled_alert_and_is_idempotent()
+    {
+        await using var f = await PriceAlertsFixture.CreateAsync();
+        var id = await CreateAlertAsync(f, f.TokenA);
+        f.Clock.Now = f.Clock.Now.AddMinutes(1);
+        using var disable = await SendAsync(f.Client, "POST", $"/api/alerts/{id}/disable", f.TokenA);
+        Assert.Equal(HttpStatusCode.OK, disable.StatusCode);
+        f.Clock.Now = f.Clock.Now.AddMinutes(1);
+        using var enable = await SendAsync(f.Client, "POST", $"/api/alerts/{id}/enable", f.TokenA);
+        Assert.Equal(HttpStatusCode.OK, enable.StatusCode);
+        var active = await BodyAsync(enable);
+        Assert.Equal("Active", active.GetProperty("status").GetString());
+        Assert.NotEqual((await BodyAsync(disable)).GetProperty("updatedAtUtc").GetString(), active.GetProperty("updatedAtUtc").GetString());
+        f.Clock.Now = f.Clock.Now.AddMinutes(1);
+        using var repeat = await SendAsync(f.Client, "POST", $"/api/alerts/{id}/enable", f.TokenA);
+        Assert.Equal(HttpStatusCode.OK, repeat.StatusCode);
+        var stored = Assert.Single(await GetAlertsAsync(f, f.TokenA));
+        Assert.Equal("Active", stored.GetProperty("status").GetString());
+        Assert.Equal(active.GetProperty("updatedAtUtc").GetString(), stored.GetProperty("updatedAtUtc").GetString());
+    }
+
+    [Fact]
     public async Task Disable_is_idempotent_and_keeps_trigger_fields_empty()
     {
         await using var f = await PriceAlertsFixture.CreateAsync();
@@ -287,6 +342,7 @@ public sealed class PriceAlertsApiTests
     [Theory]
     [InlineData("PUT", "")]
     [InlineData("POST", "/disable")]
+    [InlineData("POST", "/enable")]
     [InlineData("DELETE", "")]
     public async Task Mutations_hide_missing_and_other_users_alerts(string method, string suffix)
     {
@@ -318,7 +374,7 @@ public sealed class PriceAlertsApiTests
     }
 
     [Fact]
-    public async Task Triggered_alerts_are_readable_and_deletable_but_cannot_be_modified_or_disabled()
+    public async Task Triggered_alerts_are_readable_and_deletable_but_cannot_be_updated_or_toggled()
     {
         await using var f = await PriceAlertsFixture.CreateAsync();
         var id = await CreateAlertAsync(f, f.TokenA);
@@ -330,7 +386,7 @@ public sealed class PriceAlertsApiTests
             alert.TriggeredAtUtc = f.Clock.Now.UtcDateTime;
             await db.SaveChangesAsync();
         }
-        foreach (var (method, suffix) in new[] { ("PUT", ""), ("POST", "/disable") })
+        foreach (var (method, suffix) in new[] { ("PUT", ""), ("POST", "/disable"), ("POST", "/enable") })
         {
             using var response = await SendAsync(f.Client, method, $"/api/alerts/{id}{suffix}", f.TokenA,
                 """{"condition":"Below","targetPrice":180}""");
@@ -340,7 +396,10 @@ public sealed class PriceAlertsApiTests
         var triggered = Assert.Single(await GetAlertsAsync(f, f.TokenA));
         Assert.Equal("Triggered", triggered.GetProperty("status").GetString());
         Assert.Equal(251m, triggered.GetProperty("triggeredPrice").GetDecimal());
+        Assert.Equal("251", triggered.GetProperty("triggeredPriceDecimal").GetString());
         Assert.EndsWith("Z", triggered.GetProperty("triggeredAtUtc").GetString());
+        Assert.Equal(JsonValueKind.Null, triggered.GetProperty("quoteSource").ValueKind);
+        Assert.Equal(JsonValueKind.Null, triggered.GetProperty("quoteObservedAtUtc").ValueKind);
         using var delete = await SendAsync(f.Client, "DELETE", $"/api/alerts/{id}", f.TokenA);
         Assert.Equal(HttpStatusCode.NoContent, delete.StatusCode);
         Assert.Empty(await GetAlertsAsync(f, f.TokenA));
@@ -378,6 +437,7 @@ public sealed class PriceAlertsApiTests
             ("/api/alerts", "post", new[] { "201", "400", "401", "500" }),
             ("/api/alerts/{id}", "put", new[] { "200", "400", "401", "404", "409", "500" }),
             ("/api/alerts/{id}/disable", "post", new[] { "200", "401", "404", "409", "500" }),
+            ("/api/alerts/{id}/enable", "post", new[] { "200", "401", "404", "409", "500" }),
             ("/api/alerts/{id}", "delete", new[] { "204", "401", "404", "409", "500" })
         })
         {
@@ -468,7 +528,8 @@ public sealed class PriceAlertsApiTests
     }
 
     private static readonly string[] PublicFields = ["id", "symbol", "currency", "condition", "targetPrice", "status",
-        "triggeredPrice", "triggeredAtUtc", "createdAtUtc", "updatedAtUtc"];
+        "triggeredPrice", "triggeredAtUtc", "createdAtUtc", "updatedAtUtc", "quoteSource", "quoteObservedAtUtc", "monitoring",
+        "targetPriceDecimal", "triggeredPriceDecimal"];
     private static void AssertPublicFields(JsonElement alert) => Assert.Equal(PublicFields, alert.EnumerateObject().Select(p => p.Name));
 
     internal static async Task<Guid> CreateAlertAsync(PriceAlertsFixture f, string token, string symbol = "AAPL", string condition = "Above", decimal targetPrice = 250m)
@@ -531,6 +592,7 @@ internal sealed class PriceAlertsFixture : IAsyncDisposable
     private readonly bool ownsDatabase;
     private readonly bool sqlServer;
     private readonly bool ownsSqlDatabase;
+    private readonly bool allowSimulatedMonitoring;
     private bool sqlRowsCreated;
     public HttpClient Client { get; private set; }
     public TestClock Clock { get; }
@@ -540,13 +602,15 @@ internal sealed class PriceAlertsFixture : IAsyncDisposable
     public string TokenA => SignedToken(UserA.ToString());
     public string TokenB => SignedToken(UserB.ToString());
 
-    private PriceAlertsFixture(DbContextOptions<StockLabDbContext> options, TestClock clock, string? path, bool ownsDatabase, bool sqlServer, bool ownsSqlDatabase)
+    private PriceAlertsFixture(DbContextOptions<StockLabDbContext> options, TestClock clock, string? path, bool ownsDatabase,
+        bool sqlServer, bool ownsSqlDatabase, bool allowSimulatedMonitoring)
     {
         this.options = options;
         this.path = path;
         this.ownsDatabase = ownsDatabase;
         this.sqlServer = sqlServer;
         this.ownsSqlDatabase = ownsSqlDatabase;
+        this.allowSimulatedMonitoring = allowSimulatedMonitoring;
         Clock = clock;
         application = CreateApplication();
         Client = application.CreateClient();
@@ -560,7 +624,10 @@ internal sealed class PriceAlertsFixture : IAsyncDisposable
             {
                 ["ConnectionStrings:StockLab"] = "Server=localhost;Database=PriceAlertsTestsNeverUsed;Integrated Security=true;TrustServerCertificate=true",
                 ["Jwt:Issuer"] = Issuer, ["Jwt:Audience"] = Audience, ["Jwt:SigningKey"] = SigningKey,
-                ["MarketData:Provider"] = "Mock"
+                ["MarketData:Provider"] = "Mock",
+                ["MarketData:AllowSimulatedData"] = allowSimulatedMonitoring.ToString(),
+                ["PriceAlertMonitoring:Enabled"] = allowSimulatedMonitoring.ToString(),
+                ["PriceAlertMonitoring:Interval"] = "01:00:00"
             }));
             builder.ConfigureTestServices(services =>
             {
@@ -585,7 +652,8 @@ internal sealed class PriceAlertsFixture : IAsyncDisposable
 
     public StockLabDbContext CreateDbContext() => sqlServer ? new StockLabDbContext(options) : new SqliteAlertsDbContext(options);
 
-    public static async Task<PriceAlertsFixture> CreateAsync(SaveChangesInterceptor? interceptor = null, string? databasePath = null, string? sqlConnection = null, bool localDb = false)
+    public static async Task<PriceAlertsFixture> CreateAsync(SaveChangesInterceptor? interceptor = null,
+        string? databasePath = null, string? sqlConnection = null, bool localDb = false, bool allowSimulatedMonitoring = false)
     {
         if (localDb)
         {
@@ -599,7 +667,8 @@ internal sealed class PriceAlertsFixture : IAsyncDisposable
         if (sqlConnection is null) builder.UseSqlite($"Data Source={path};Pooling=False");
         else builder.UseSqlServer(sqlConnection);
         if (interceptor is not null) builder.AddInterceptors(interceptor);
-        var f = new PriceAlertsFixture(builder.Options, new TestClock(), path, databasePath is null, sqlConnection is not null, localDb);
+        var f = new PriceAlertsFixture(builder.Options, new TestClock(), path, databasePath is null,
+            sqlConnection is not null, localDb, allowSimulatedMonitoring);
         try
         {
             await using var db = f.CreateDbContext();
@@ -639,6 +708,8 @@ internal sealed class PriceAlertsFixture : IAsyncDisposable
         {
             await using var db = CreateDbContext();
             // Only delete rows created and owned by this fixture.
+            await db.PriceAlertMonitoringStates.Where(state => state.PriceAlert.UserId == UserA || state.PriceAlert.UserId == UserB)
+                .ExecuteDeleteAsync();
             await db.PriceAlerts.Where(a => a.UserId == UserA || a.UserId == UserB).ExecuteDeleteAsync();
             await db.Portfolios.Where(p => p.UserId == UserA || p.UserId == UserB).ExecuteDeleteAsync();
             await db.Users.Where(u => u.Id == UserA || u.Id == UserB).ExecuteDeleteAsync();
@@ -650,7 +721,12 @@ internal sealed class PriceAlertsFixture : IAsyncDisposable
     {
         var now = DateTime.UtcNow;
         var claims = subject is null ? Array.Empty<System.Security.Claims.Claim>()
-            : new[] { new System.Security.Claims.Claim(JwtRegisteredClaimNames.Sub, subject), new System.Security.Claims.Claim("session_version", "0") };
+            : new[]
+            {
+                new System.Security.Claims.Claim(JwtRegisteredClaimNames.Sub, subject),
+                new System.Security.Claims.Claim("session_version", "0"),
+                new System.Security.Claims.Claim(JwtRegisteredClaimNames.Jti, Guid.NewGuid().ToString("D"))
+            };
         var token = new JwtSecurityToken(Issuer, Audience, claims, now.AddHours(-2), expired ? now.AddHours(-1) : now.AddMinutes(30),
             new SigningCredentials(new SymmetricSecurityKey(Encoding.UTF8.GetBytes(signingKey)), SecurityAlgorithms.HmacSha256));
         return new JwtSecurityTokenHandler().WriteToken(token);

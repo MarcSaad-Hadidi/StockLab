@@ -115,6 +115,28 @@ public sealed partial class UserLoginApiTests
     }
 
     [Fact]
+    public async Task A_google_session_can_log_out_while_another_login_stays_valid()
+    {
+        await using var fixture = await GoogleFixture(new("subject-new", "person@external.test", "Google Person"));
+        using var firstExchange = await GooglePost(fixture, "exchange", new { code = "provider-code", language = "en" });
+        using var secondExchange = await GooglePost(fixture, "exchange", new { code = "provider-code", language = "en" });
+        Assert.Equal(HttpStatusCode.OK, firstExchange.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, secondExchange.StatusCode);
+        using var firstBody = JsonDocument.Parse(await firstExchange.Content.ReadAsStringAsync());
+        using var secondBody = JsonDocument.Parse(await secondExchange.Content.ReadAsStringAsync());
+        var firstToken = firstBody.RootElement.GetProperty("accessToken").GetString()!;
+        var secondToken = secondBody.RootElement.GetProperty("accessToken").GetString()!;
+        Assert.NotEqual(firstToken, secondToken);
+
+        using var logout = await SessionLogoutAsync(fixture, firstToken);
+        Assert.Equal(HttpStatusCode.NoContent, logout.StatusCode);
+        using var rejected = await SessionGetAsync(fixture, firstToken);
+        Assert.Equal(HttpStatusCode.Unauthorized, rejected.StatusCode);
+        using var accepted = await SessionGetAsync(fixture, secondToken);
+        Assert.Equal(HttpStatusCode.OK, accepted.StatusCode);
+    }
+
+    [Fact]
     public async Task Google_subject_preserves_existing_local_profile_language_email_and_one_portfolio()
     {
         var provider = new TestOnlyGoogleProvider(new("stable-subject", "first@gmail.com", "Google Name"));
