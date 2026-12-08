@@ -17,6 +17,40 @@ backup, restore into an empty target and matching table counts/content checksums
 retain the original database and backup. Never initialize a replacement portfolio
 to hide an instance mismatch.
 
+## Market-wide paper selection
+
+Set `market_feed_directory` in the cycle configuration in place of `symbols`.
+Each feed subdirectory uses the previous trading session's `YYYY-MM-DD` and
+contains `catalog.json` in Twelve Data's stock catalog format and `bars.csv`
+with `date,symbol,mic,open,high,low,close,volume`. Publish the two files together.
+Supply US common-stock histories with the exchange identity, split-adjusted
+prices and a positive-volume bar for the required session. The cycle skips a
+listing when the symbol has multiple possible execution venues, its current
+bar is absent or its feature history is too short. SPY is reserved for comparison.
+
+The active paper model scores the available stocks individually. The runner
+selects up to ten actions per session. Eligible sales of held stocks go first,
+then eligible buys of new stocks, then adds to existing positions. Confidence
+and symbol give a stable order within each group. The configured backend
+confidence, cash and exposure checks apply to every submitted order.
+The selected stock histories and their priority are frozen for the session.
+The backend reruns inference on those histories and submits orders in the
+recorded priority. Retrying the same session uses the durable decision IDs.
+
+Set `prefer_large_caps` to `true` to prioritize larger companies within each
+group of eligible buys. Add a `capitalizations.json` file with an
+`observed_at_utc` timestamp and a `usd` object mapping symbols to positive
+market capitalizations. The signal and confidence checks apply before the
+capitalization ranking. A held stock still needs its own eligible signal for
+an additional purchase. Record historical market capitalizations at the
+applicable dates when reproducing this ranking in a historical study.
+
+Market mode waits for valid feed data and regular US market hours. An order
+needs a quote from the execution session. It uses the current eligible quote
+at submission, which can arrive after the exchange opening. A session without
+eligible signals sends no orders. Refresh the input used by the five-stock
+retraining task independently if it shares the same private launcher.
+
 ## Existing workflows
 
 - `stocklab_ml.operational_cycle --once`: fresh completed-session data, verified

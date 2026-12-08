@@ -22,6 +22,17 @@ class DecisionInferenceError(Exception):
     """Inference failed; no decision batch is available for persistence."""
 
 
+def score_closed_session(frame, loaded, model_name: str, session: date):
+    """Apply the active model to each stock's own latest feature row."""
+    features = engineer_features(frame).dataframe
+    latest = features[features.date.dt.date.eq(session)].reset_index(drop=True)
+    if len(latest) != frame.symbol.nunique():
+        raise ValueError("Each stock needs features for the requested session.")
+    predictions = loaded.predict(latest)
+    decisions = add_confidence_scores(generate_trading_signals(predictions.predictions, model_name=model_name))
+    return version_confidence_decisions(decisions, predictions=predictions).to_dataframe()
+
+
 def infer_decisions(*, registry_path: Path, artifacts_dir: Path, dataset_path: Path,
                     model_name: str, symbols: tuple[str, ...], decision_date: str,
                     trusted_artifacts: bool = False) -> dict:
@@ -45,14 +56,7 @@ def infer_decisions(*, registry_path: Path, artifacts_dir: Path, dataset_path: P
         frame = cleaned.dataframe[cleaned.dataframe.symbol.isin(symbols)].reset_index(drop=True)
         if set(frame[frame.date.dt.date.eq(session)].symbol) != set(symbols):
             raise ValueError
-        features = engineer_features(frame).dataframe
-        latest = features[features.date.dt.date.eq(session)].reset_index(drop=True)
-        if len(latest) != len(symbols):
-            raise ValueError
-        predictions = loaded.predict(latest)
-        decisions = add_confidence_scores(generate_trading_signals(
-            predictions.predictions, model_name=active.model_name))
-        bound = version_confidence_decisions(decisions, predictions=predictions).to_dataframe()
+        bound = score_closed_session(frame, loaded, active.model_name, session)
         if registry.get_active_version(model_name) != active:
             raise ValueError
         rows = []

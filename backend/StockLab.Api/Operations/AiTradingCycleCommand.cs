@@ -49,15 +49,19 @@ public static class AiTradingCycleCommand
             };
             if (!riskPolicy.IsValid() || !matchingPolicy) throw new InvalidOperationException();
             stage = "PORTFOLIO";
-            await provider.GetRequiredService<IAiTraderPortfolioService>().GetStateAsync(cancellationToken, initializeIfMissing: false);
+            var portfolio = await provider.GetRequiredService<IAiTraderPortfolioService>()
+                .GetStateAsync(cancellationToken, initializeIfMissing: false);
             stage = "MODEL";
             var modelName = configuration["AiTradingCycle:ModelName"];
             var modelVersion = configuration["AiTradingCycle:ModelVersion"];
-            var symbols = provider.GetRequiredService<IOptions<AiDecisionPipelineOptions>>().Value.Symbols;
-            if (symbols is null || symbols.Length is < 1 or > 10 || symbols.Distinct(StringComparer.Ordinal).Count() != symbols.Length
-                || symbols.Any(s => string.IsNullOrWhiteSpace(s) || s != s.ToUpperInvariant() || s.Length > 32))
+            var marketUniverse = configuration.GetValue<bool>("AiTradingCycle:MarketUniverse");
+            var checkOnly = configuration.GetValue<bool>("AiTradingCycle:CheckOnly");
+            var proposed = provider.GetRequiredService<IOptions<AiDecisionPipelineOptions>>().Value.Symbols;
+            if (proposed is null || proposed.Length > 10 || proposed.Length == 0 && !(checkOnly && marketUniverse)
+                || proposed.Distinct(StringComparer.Ordinal).Count() != proposed.Length
+                || proposed.Any(s => string.IsNullOrWhiteSpace(s) || s != s.ToUpperInvariant() || s.Length > 32))
                 throw new InvalidOperationException();
-            symbols = symbols.Order(StringComparer.Ordinal).ToArray();
+            var symbols = proposed.Order(StringComparer.Ordinal).ToArray();
             async Task VerifyModel()
             {
                 var models = await provider.GetRequiredService<IAiModelCatalogReadService>().GetAsync(cancellationToken);
@@ -65,9 +69,13 @@ public static class AiTradingCycleCommand
                     throw new InvalidOperationException();
             }
             await VerifyModel();
-            if (configuration.GetValue<bool>("AiTradingCycle:CheckOnly"))
+            if (checkOnly)
             {
-                await output.WriteLineAsync(JsonSerializer.Serialize(new { status = "READY", stage = "PREFLIGHT" }));
+                var ready = marketUniverse ? JsonSerializer.Serialize(new { status = "READY", stage = "PREFLIGHT",
+                    held_symbols = portfolio.Positions.Where(p => p.Quantity > 0m).Select(p => p.Symbol).Order(StringComparer.Ordinal),
+                    minimum_confidence = riskPolicy.MinimumConfidence })
+                    : JsonSerializer.Serialize(new { status = "READY", stage = "PREFLIGHT" });
+                await output.WriteLineAsync(ready);
                 return 0;
             }
             stage = "INPUTS";
@@ -159,7 +167,9 @@ public static class AiTradingCycleCommand
                     || d.ModelName != modelName || d.ModelVersion != modelVersion)
                     || !decisions.Select(d => d.Symbol).Order(StringComparer.Ordinal).SequenceEqual(symbols))
                     throw new InvalidOperationException();
-                journal = journal with { DecisionIds = decisions.Select(d => d.Id).ToArray(), Stage = "EXECUTION", FailureCode = null };
+                var bySymbol = decisions.ToDictionary(d => d.Symbol, StringComparer.Ordinal);
+                var orderedIds = marketUniverse ? proposed.Select(symbol => bySymbol[symbol].Id) : decisions.Select(d => d.Id);
+                journal = journal with { DecisionIds = orderedIds.ToArray(), Stage = "EXECUTION", FailureCode = null };
                 journal.Save(journalPath);
             }
             var rows = await db.AiDecisions.AsNoTracking().Where(d => journal.DecisionIds.Contains(d.Id)).ToArrayAsync(cancellationToken);

@@ -47,6 +47,49 @@ public sealed class AiTradingCycleCommandTests : IDisposable
         Assert.Equal(before, await f.StateAsync());
     }
 
+    [Fact]
+    public async Task Market_cycle_executes_each_own_buy_and_preserves_the_selected_priority()
+    {
+        await using var f = await AiRiskExecutionTests.Fixture();
+        f.ValuationMarket.Prices["MSFT"] = 100m;
+        var inference = new AiDecisionPipelineTests.Inference { Batch = AiDecisionPipelineTests.Batch() with {
+            Decisions = [new("AAPL", AiTradingSignal.Buy, .81m), new("MSFT", AiTradingSignal.Buy, .92m),
+                         new("NVDA", AiTradingSignal.Hold, 1m)]
+        } };
+        await using var services = Services(f, inference, symbols: ["MSFT", "AAPL", "NVDA"]);
+        var settings = Settings();
+        settings["AiTradingCycle:MarketUniverse"] = "true";
+        Assert.Equal(0, await AiTradingCycleCommand.RunAsync(services, settings, new StringWriter()));
+
+        await using var reader = f.CreateDbContext();
+        var decisions = await reader.AiDecisions.ToDictionaryAsync(row => row.Id, row => row.Symbol);
+        var journalPath = Directory.GetFiles(Path.Combine(root, "state"), "session-*.json").Single();
+        using var journal = JsonDocument.Parse(File.ReadAllBytes(journalPath));
+        Assert.Equal(["MSFT", "AAPL", "NVDA"], journal.RootElement.GetProperty("DecisionIds").EnumerateArray()
+            .Select(id => decisions[id.GetGuid()]).ToArray());
+        Assert.Equal(["AAPL", "MSFT"], await reader.AiTrades.OrderBy(row => row.Symbol).Select(row => row.Symbol).ToArrayAsync());
+        Assert.Equal(0, await AiTradingCycleCommand.RunAsync(services, settings, new StringWriter()));
+        Assert.Equal(2, await reader.AiTrades.CountAsync());
+        Assert.Equal(1, inference.Calls);
+    }
+
+    [Fact]
+    public async Task Market_preflight_can_return_holdings_before_any_stock_has_been_selected()
+    {
+        await using var f = await AiRiskExecutionTests.Fixture();
+        var inference = new AiDecisionPipelineTests.Inference();
+        await using var services = Services(f, inference, symbols: []);
+        var settings = Settings();
+        settings["AiTradingCycle:CheckOnly"] = "true";
+        settings["AiTradingCycle:MarketUniverse"] = "true";
+        var output = new StringWriter();
+        Assert.Equal(0, await AiTradingCycleCommand.RunAsync(services, settings, output));
+        using var ready = JsonDocument.Parse(output.ToString());
+        Assert.Equal(new AiRiskOptions().MinimumConfidence, ready.RootElement.GetProperty("minimum_confidence").GetDecimal());
+        Assert.Equal(JsonValueKind.Array, ready.RootElement.GetProperty("held_symbols").ValueKind);
+        Assert.Equal(0, inference.Calls);
+    }
+
     [LocalDbFact]
     [Trait("Category", "SqlServer")]
     public async Task Sql_server_cycle_settles_and_captures_once_with_the_real_services()
@@ -498,7 +541,7 @@ public sealed class AiTradingCycleCommandTests : IDisposable
 
     private static ServiceProvider Services(AiCurrentPositionsFixture f, IAiDecisionInferenceProvider inference,
         IAiRiskExecutionService? risk = null, IAiTraderValuationHistoryService? valuation = null, AiRiskOptions? policy = null,
-        TimeProvider? clock = null, DateOnly? quoteSession = null)
+        TimeProvider? clock = null, DateOnly? quoteSession = null, string[]? symbols = null)
     {
         clock ??= new AiCurrentPositionsFixture.Clock();
         f.ExecutionMarket.Prices["MSFT"] = 100m;
@@ -511,7 +554,7 @@ public sealed class AiTradingCycleCommandTests : IDisposable
         services.AddSingleton(inference);
         services.AddSingleton<IOptions<AiRiskOptions>>(Options.Create(policy ?? new AiRiskOptions()));
         services.AddSingleton<IOptions<AiDecisionPipelineOptions>>(Options.Create(new AiDecisionPipelineOptions {
-            Symbols = ["AAPL", "MSFT", "NVDA"] }));
+            Symbols = symbols ?? ["AAPL", "MSFT", "NVDA"] }));
         services.AddSingleton<IAiModelCatalogReadService>(new Catalog());
         services.AddScoped<IAiDecisionHistoryService, AiDecisionHistoryService>();
         services.AddScoped<IAiDecisionOutcomeReadService, AiDecisionOutcomeReadService>();

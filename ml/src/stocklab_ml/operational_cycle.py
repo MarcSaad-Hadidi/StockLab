@@ -6,16 +6,19 @@ from datetime import UTC, datetime
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import signal
 import subprocess
 import sys
 import time
 
+from stocklab_ml.artifacts import load_model_artifact
 from stocklab_ml.artifacts.local_storage import artifact_paths, read_bounded, read_local
 from stocklab_ml.data.storage import save_raw
-from stocklab_ml.data.validation import calendar_date
+from stocklab_ml.data.validation import SYMBOL_PATTERN, calendar_date
 from stocklab_ml.operational_data import prepare_cycle_dataset
+from stocklab_ml.operational_market import MarketDataPending, prepare_market_orders, regular_session_open
 from stocklab_ml.retraining.contracts import RetrainingBusyError
 from stocklab_ml.retraining.state import read_json, retraining_lock
 from stocklab_ml.versioning import ModelVersionRegistry
@@ -23,7 +26,7 @@ from stocklab_ml.versioning.registry import _unique_keys
 
 ML_ROOT = Path(__file__).resolve().parents[2]
 REQUIRED = {"schema_version", "backend_dll", "expected_database", "registry_path", "artifacts_directory",
-            "model_name", "symbols", "history_start", "data_directory", "state_directory", "trusted_artifacts",
+            "model_name", "history_start", "data_directory", "state_directory", "trusted_artifacts",
             "share_website_quota", "interval_seconds"}
 STAGES = {"PREFLIGHT", "DATABASE_TARGET", "DATABASE_CONNECTION", "MIGRATIONS", "PROVIDER", "POLICY", "PORTFOLIO", "MODEL", "INPUTS", "JOURNAL",
           "RECONCILIATION", "INFERENCE", "EXECUTION", "PERFORMANCE", "COMPLETED"}
@@ -31,7 +34,9 @@ STAGES = {"PREFLIGHT", "DATABASE_TARGET", "DATABASE_CONNECTION", "MIGRATIONS", "
 
 def validate_config(payload):
     if (type(payload) is not dict or not REQUIRED <= payload.keys()
-            or payload.keys() - REQUIRED - {"website_secrets_path", "risk_profile"}
+            or payload.keys() - REQUIRED - {"symbols", "market_feed_directory", "prefer_large_caps", "website_secrets_path", "risk_profile"}
+            or ("symbols" in payload) == ("market_feed_directory" in payload)
+            or "prefer_large_caps" in payload and ("market_feed_directory" not in payload or type(payload["prefer_large_caps"]) is not bool)
             or "risk_profile" in payload and payload["risk_profile"] != "daily-multi-asset-v1"
             or type(payload["schema_version"]) is not int or payload["schema_version"] != 1
             or payload["trusted_artifacts"] is not True or type(payload["share_website_quota"]) is not bool
@@ -42,13 +47,14 @@ def validate_config(payload):
             or any(ord(c) < 32 for c in payload["expected_database"])):
         raise ValueError("Invalid cycle configuration.")
     config = payload.copy()
-    symbols = config["symbols"]
-    if (type(symbols) is not list or not 1 <= len(symbols) <= 10 or len(set(symbols)) != len(symbols)
+    symbols = config.get("symbols", [])
+    if ("symbols" in config and (type(symbols) is not list or not 1 <= len(symbols) <= 10 or len(set(symbols)) != len(symbols)
             or any(not isinstance(s, str) or not s or len(s) > 32 or s != s.upper()
-                   or any(c.isspace() or ord(c) < 32 for c in s) for s in symbols)):
+                   or any(c.isspace() or ord(c) < 32 for c in s) for s in symbols))):
         raise ValueError("Invalid cycle universe.")
     calendar_date(config["history_start"])
-    for key in ("backend_dll", "registry_path", "artifacts_directory", "data_directory", "state_directory", "website_secrets_path"):
+    for key in ("backend_dll", "registry_path", "artifacts_directory", "data_directory", "state_directory", "website_secrets_path",
+                "market_feed_directory"):
         if key not in config:
             continue
         value = config[key]
@@ -59,7 +65,8 @@ def validate_config(payload):
     if (data.is_relative_to(state) or state.is_relative_to(data)
             or config["backend_dll"].suffix.lower() != ".dll" or not config["backend_dll"].is_file()
             or any(config[key].is_relative_to(data) or config[key].is_relative_to(state)
-                   for key in ("backend_dll", "registry_path", "artifacts_directory", "website_secrets_path") if key in config)):
+                   for key in ("backend_dll", "registry_path", "artifacts_directory", "website_secrets_path", "market_feed_directory")
+                   if key in config)):
         raise ValueError("Cycle paths must not alias inputs or configuration.")
     return config
 
@@ -129,15 +136,18 @@ class BackendCycleError(Exception):
 
 
 def _backend(config, version, *, snapshot=None):
+    market = "market_feed_directory" in config
     arguments = {"AiTradingCycle:ExpectedDatabase": config["expected_database"],
         "AiTradingCycle:RiskPolicy": "baseline-v1",
+        "AiTradingCycle:MarketUniverse": str(market).lower(),
         "AiTradingCycle:ModelName": config["model_name"], "AiTradingCycle:ModelVersion": version,
         "AiTradingCycle:StateDirectory": str(config["state_directory"]),
         "AiTraderMetadata:RegistryPath": str(config["registry_path"]),
         "AiDecisionPipeline:PythonExecutable": sys.executable, "AiDecisionPipeline:MlDirectory": str(ML_ROOT),
         "AiDecisionPipeline:ArtifactsDirectory": str(config["artifacts_directory"]),
         "AiDecisionPipeline:ModelName": config["model_name"], "AiDecisionPipeline:TrustedArtifacts": "true"}
-    arguments.update({f"AiDecisionPipeline:Symbols:{i}": symbol for i, symbol in enumerate(config["symbols"])})
+    symbols = snapshot["symbols"] if market and snapshot is not None else config.get("symbols", [])
+    arguments.update({f"AiDecisionPipeline:Symbols:{i}": symbol for i, symbol in enumerate(symbols)})
     if config.get("risk_profile") == "daily-multi-asset-v1":
         arguments.update({"AiTradingCycle:RiskPolicy": "daily-multi-asset-v1",
             "AiTrader:Risk:MinimumConfidence": "0.65", "AiTrader:Risk:MaxPositionExposurePercent": "0.20",
@@ -165,13 +175,22 @@ def _backend(config, version, *, snapshot=None):
     if code != 0 or result.get("status") in {"FAILED", "CANCELLED"}:
         raise BackendCycleError(result.get("stage") if result.get("stage") in STAGES else "PREFLIGHT")
     if snapshot is None:
-        if result != {"status": "READY", "stage": "PREFLIGHT"}:
+        ready = {"status": "READY", "stage": "PREFLIGHT"}
+        if market:
+            held, minimum = result.get("held_symbols"), result.get("minimum_confidence")
+            if (set(result) != {*ready, "held_symbols", "minimum_confidence"}
+                    or any(result[key] != value for key, value in ready.items())
+                    or not isinstance(held, list) or len(held) > 1000 or len(set(held)) != len(held)
+                    or any(not isinstance(s, str) or re.fullmatch(SYMBOL_PATTERN, s) is None for s in held)
+                    or type(minimum) not in {int, float} or not 0. <= minimum <= 1.):
+                raise ValueError("Invalid market preflight holdings or confidence threshold.")
+        elif result != ready:
             raise ValueError("Invalid preflight result.")
     elif (set(result) != {"status", "stage", "session", "executed", "rejected", "hold", "replay"}
             or result["status"] != "COMPLETED" or result["stage"] != "COMPLETED"
             or result["session"] != snapshot["decision_date"] or type(result["replay"]) is not bool
             or any(type(result[key]) is not int or result[key] < 0 for key in ("executed", "rejected", "hold"))
-            or sum(result[key] for key in ("executed", "rejected", "hold")) != len(config["symbols"])):
+            or sum(result[key] for key in ("executed", "rejected", "hold")) != len(symbols)):
         raise ValueError("Invalid completed-cycle result.")
     return result
 
@@ -197,20 +216,47 @@ def _run_pass(config, now):
         health = {"status": "RUNNING", "stage": "PREFLIGHT", "attempted_at_utc": now.isoformat(),
                   "last_success_at_utc": last_success}
         save_raw(state / "status.json", health, overwrite=True)
+        market = "market_feed_directory" in config
+        if market and not regular_session_open(now):
+            result = {"status": "WAITING_FOR_MARKET_OPEN", "stage": "DATA"}
+            save_raw(state / "status.json", health | result, overwrite=True)
+            return result
         registry = ModelVersionRegistry(config["registry_path"])
         active = registry.get_active_version(config["model_name"])
         if active is None:
             raise ValueError("An explicitly promoted Active model is required.")
-        read_local(artifact_paths(active.model_name, active.model_version, config["artifacts_directory"]), registry=registry)
-        _backend(config, active.model_version)
+        artifact = artifact_paths(active.model_name, active.model_version, config["artifacts_directory"])
+        if market:
+            loaded = load_model_artifact(artifact, registry=registry, trusted_source=True)
+        else:
+            read_local(artifact, registry=registry)
+        preflight = _backend(config, active.model_version)
         stage = "DATA"
         save_raw(state / "status.json", health | {"stage": stage}, overwrite=True)
-        with _ml_credential(config):
-            snapshot = prepare_cycle_dataset(config["data_directory"], symbols=tuple(config["symbols"]),
-                history_start=config["history_start"], as_of_utc_date=now.date())
+        if market:
+            try:
+                snapshot = prepare_market_orders(config["data_directory"], config["market_feed_directory"], active=active,
+                    loaded=loaded, history_start=config["history_start"], today=now.date(),
+                    held=set(preflight["held_symbols"]), minimum_confidence=preflight["minimum_confidence"],
+                    prefer_large_caps=config.get("prefer_large_caps", False))
+            except MarketDataPending:
+                result = {"status": "WAITING_FOR_MARKET_DATA", "stage": "DATA"}
+                save_raw(state / "status.json", health | result, overwrite=True)
+                return result
+            coverage = snapshot["coverage"] | {"selected": len(snapshot["symbols"]), "signals": snapshot["counts"]}
+            if not snapshot["symbols"]:
+                result = {"status": "NO_ACTIONABLE_SIGNALS", "stage": "DATA", "session": snapshot["decision_date"], "market": coverage}
+                save_raw(state / "status.json", health | result, overwrite=True)
+                return result
+        else:
+            with _ml_credential(config):
+                snapshot = prepare_cycle_dataset(config["data_directory"], symbols=tuple(config["symbols"]),
+                    history_start=config["history_start"], as_of_utc_date=now.date())
         stage = "EXECUTION"
         save_raw(state / "status.json", health | {"stage": stage}, overwrite=True)
         result = _backend(config, active.model_version, snapshot=snapshot)
+        if market:
+            result["market"] = coverage
         save_raw(state / "status.json", health | result | {"last_success_at_utc": datetime.now(UTC).isoformat()}, overwrite=True)
         return result
     except Exception as error:
@@ -264,7 +310,8 @@ def main(argv=None):
         if args.once:
             result = run_once(payload)
             print(json.dumps(result))
-            return 0 if result["status"] in {"COMPLETED", "STOPPED"} else 1
+            return 0 if result["status"] in {"COMPLETED", "STOPPED", "WAITING_FOR_MARKET_DATA", "WAITING_FOR_MARKET_OPEN",
+                                             "NO_ACTIONABLE_SIGNALS"} else 1
         config = validate_config(payload)
         state = config["state_directory"]
         with retraining_lock(state / "runner-owner.json"):

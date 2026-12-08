@@ -251,7 +251,9 @@ builder.Services.AddSingleton(services => new PortfolioPerformanceSource(
 if (runAiTraderCycle)
     builder.Services.AddKeyedSingleton<IMarketDataProvider>("Terminal", (provider, _) =>
         new AiTradingCycleMarketDataProvider(provider.GetRequiredService<TwelveDataProvider>(),
-            provider.GetRequiredService<TimeProvider>(), DateOnly.TryParseExact(builder.Configuration["AiTradingCycle:DecisionDate"],
+            provider.GetRequiredService<TimeProvider>(), DateOnly.TryParseExact(builder.Configuration[
+                builder.Configuration.GetValue<bool>("AiTradingCycle:MarketUniverse")
+                    ? "AiTradingCycle:PreparedUtcDate" : "AiTradingCycle:DecisionDate"],
                 "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None,
                 out var cycleSession) ? cycleSession : null));
 builder.Services.AddOptions<MarketDataRateLimitOptions>()
