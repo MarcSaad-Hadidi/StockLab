@@ -25,6 +25,13 @@ uses `python -m stocklab_ml.operational_cycle --config <private-config.json>` wi
 fresh immutable inputs and the exact existing database. The runner never trains
 or promotes automatically.
 
+The local market feed can supplement its existing archive with
+`stocklab_ml.data.dolthub_history.fetch_market_history`. The feed checks listing
+venues against the Nasdaq directory and USD common-stock eligibility against
+the Twelve Data catalog. It keeps continuous daily observations through the
+required session, adjusts recent splits before scoring and records source
+revisions alongside the published feed.
+
 The [experimental boosted28 snapshot workflow](docs/boosted-snapshot.md) adds real
 fitted HGBT reproduction, immutable save/load and explicit Archived registration
 through the existing artifact APIs. It preserves genuine scores and binds policy

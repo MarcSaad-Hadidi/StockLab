@@ -95,7 +95,8 @@ def prepare_market_orders(root: Path, feed: Path, *, active, loaded, history_sta
                 raise MarketDataPending
             input_hashes = {p.name: _market_hash(p) for p in inputs}
             catalog = read_json(catalog_file, limit=32 * 1024 * 1024)
-            bars = pd.read_csv(bars_file, usecols=[*COLUMNS, "mic"], dtype={"symbol": "string", "mic": "string"})
+            bars = pd.read_csv(bars_file, usecols=[*COLUMNS, "mic"], keep_default_na=False,
+                               dtype={"symbol": "string", "mic": "string"})
             frame, coverage = market_histories(bars, catalog, session=session, history_start=history_start)
             if frame.empty:
                 raise MarketDataPending
@@ -111,6 +112,8 @@ def prepare_market_orders(root: Path, feed: Path, *, active, loaded, history_sta
                                for symbol, value in capitalizations.items())):
                     raise ValueError("The capitalization snapshot is invalid or outside the current session.")
             decisions = score_closed_session(frame, loaded, active.model_name, session)
+            coverage["eligible_buys"] = int((decisions.signal.eq("BUY")
+                                             & decisions.confidence.ge(minimum_confidence)).sum())
             if capitalizations is not None:
                 coverage["capitalizations"] = int(decisions.symbol.isin(capitalizations).sum())
                 if not coverage["capitalizations"]:
