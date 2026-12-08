@@ -131,6 +131,27 @@ def test_busy_owner_and_stop_request_do_not_start_another_pass(config, transport
     assert not transport.calls
 
 
+def test_diversified_operator_checks_the_backend_capacity_before_selecting_orders(config, monkeypatch):
+    from stocklab_ml import operational_cycle
+
+    config["risk_profile"] = "daily-diversified-v1"
+    with pytest.raises(ValueError):
+        operational_cycle.validate_config(config)
+    config.pop("symbols")
+    config["market_feed_directory"] = str(Path(config["data_directory"]).with_name("market"))
+    checked = operational_cycle.validate_config(config)
+
+    def backend(command, *, environment):
+        assert "--AiTradingCycle:MarketUniverse=true" in command
+        assert "--AiTrader:Risk:MaxOpenPositions=25" in command
+        assert "--AiTrader:Risk:SplitCashAcrossOpenSlots=true" in command
+        assert "TWELVE_DATA_ML_API_KEY" not in environment
+        return 0, b'{"status":"READY","stage":"PREFLIGHT","held_symbols":["AAPL"],"minimum_confidence":0.65,"max_open_positions":25}'
+
+    monkeypatch.setattr(operational_cycle, "_process", backend)
+    assert operational_cycle._backend(checked, "v000001")["max_open_positions"] == 25
+
+
 def test_daily_multi_asset_profile_is_explicit_and_scoped_to_backend_child(config):
     config['risk_profile'] = 'daily-multi-asset-v1'
     assert run(config)['status'] == 'COMPLETED'

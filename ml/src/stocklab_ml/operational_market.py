@@ -25,13 +25,15 @@ class MarketDataPending(Exception):
     """A complete feed for the required session has not been published yet."""
 
 
-def regular_session_open(now: datetime) -> bool:
+def regular_session_open(now: datetime, *, minimum_remaining: timedelta = timedelta(0)) -> bool:
     local = now.astimezone(ZoneInfo("America/New_York"))
     day = local.date().isoformat()
     # NYSE scheduled early closes within the supported operational calendar.
     early = {"2026-11-27", "2026-12-24", "2027-11-26", "2028-07-03", "2028-11-24"}
     close = time(13) if day in early else time(16)
-    return local.weekday() < 5 and day not in HOLIDAYS and time(9, 30) <= local.time() < close
+    session_close = datetime.combine(local.date(), close, tzinfo=local.tzinfo)
+    return (local.weekday() < 5 and day not in HOLIDAYS and local.time() >= time(9, 30)
+            and local + minimum_remaining < session_close)
 
 
 def market_histories(bars, payload, *, session: date, history_start: str):
@@ -56,7 +58,8 @@ def market_histories(bars, payload, *, session: date, history_start: str):
     return clean.dataframe, coverage
 
 
-def select_orders(decisions, held, minimum_confidence: float, *, capitalizations=None) -> list[str]:
+def select_orders(decisions, held, minimum_confidence: float, *, capitalizations=None,
+                  position_limit: int | None = None) -> list[str]:
     eligible = decisions.loc[decisions.confidence.ge(minimum_confidence)].copy()
     eligible["owned"] = eligible.symbol.isin(held)
     exits = eligible.loc[eligible.signal.eq("SELL") & eligible.owned]
@@ -64,7 +67,11 @@ def select_orders(decisions, held, minimum_confidence: float, *, capitalizations
     buys = eligible.loc[eligible.signal.eq("BUY")].copy()
     buys["market_cap_usd"] = buys.symbol.map(capitalizations or {}).fillna(0.)
     buys = buys.sort_values(["owned", "market_cap_usd", "confidence", "symbol"], ascending=[True, False, False, True])
-    return pd.concat([exits, buys], ignore_index=True).symbol.head(10).tolist()
+    if position_limit is not None:
+        available = max(0, position_limit - len(held) + len(exits))
+        buys = pd.concat([buys.loc[~buys.owned].head(available), buys.loc[buys.owned]], ignore_index=True)
+    order_limit = 10 if position_limit is None else position_limit
+    return pd.concat([exits, buys], ignore_index=True).symbol.head(order_limit).tolist()
 
 
 def _market_hash(path: Path) -> str:
@@ -75,7 +82,8 @@ def _market_hash(path: Path) -> str:
 
 
 def prepare_market_orders(root: Path, feed: Path, *, active, loaded, history_start: str, today: date,
-                          held: set[str], minimum_confidence: float, prefer_large_caps: bool = False) -> dict:
+                          held: set[str], minimum_confidence: float, prefer_large_caps: bool = False,
+                          position_limit: int | None = None) -> dict:
     session = latest_closed_session(today)
     day = session.isoformat()
     directory = root / day
@@ -83,6 +91,9 @@ def prepare_market_orders(root: Path, feed: Path, *, active, loaded, history_sta
     identity = {"model_name": active.model_name, "model_version": active.model_version,
                 "decision_date": day, "history_start": history_start, "minimum_confidence": minimum_confidence,
                 "prefer_large_caps": prefer_large_caps}
+    order_limit = 10 if position_limit is None else position_limit
+    if position_limit is not None:
+        identity["position_limit"] = position_limit
     if calendar_date(active.split_date) > session:
         raise ValueError("The model is newer than the decision session.")
     with retraining_lock(root / "operational-market.json"):
@@ -118,7 +129,8 @@ def prepare_market_orders(root: Path, feed: Path, *, active, loaded, history_sta
                 coverage["capitalizations"] = int(decisions.symbol.isin(capitalizations).sum())
                 if not coverage["capitalizations"]:
                     raise MarketDataPending
-            picked = select_orders(decisions, held, minimum_confidence, capitalizations=capitalizations)
+            picked = select_orders(decisions, held, minimum_confidence, capitalizations=capitalizations,
+                                   position_limit=position_limit)
             if input_hashes != {p.name: _market_hash(p) for p in inputs}:
                 raise ValueError("The market feed changed while it was being read.")
             partial = root / (".partial-market-" + uuid4().hex)
@@ -137,7 +149,7 @@ def prepare_market_orders(root: Path, feed: Path, *, active, loaded, history_sta
 
         selection = read_json(directory / "selection.json", limit=65536)
         picked = selection["selected"]
-        if (selection["identity"] != identity or not isinstance(picked, list) or len(picked) > 10
+        if (selection["identity"] != identity or not isinstance(picked, list) or len(picked) > order_limit
                 or len(set(picked)) != len(picked) or any(re.fullmatch(SYMBOL_PATTERN, s) is None for s in picked)):
             raise ValueError("The frozen market selection does not match the cycle.")
         snapshot = {"decision_date": day, "symbols": picked, "coverage": selection["coverage"], "counts": selection["counts"]}

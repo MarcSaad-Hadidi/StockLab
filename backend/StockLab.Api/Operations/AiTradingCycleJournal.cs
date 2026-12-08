@@ -9,6 +9,9 @@ internal sealed record AiTradingCycleJournal(int SchemaVersion, string Database,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? RiskPolicy = null)
 {
     internal const string DailyMultiAssetPolicy = "daily-multi-asset-v1";
+    internal const string DailyDiversifiedPolicy = "daily-diversified-v1";
+    internal const int DiversifiedPositionLimit = 25;
+    internal const int StandardOrderLimit = 10;
     private static readonly JsonSerializerOptions Json = new() {
         AllowDuplicateProperties = false, UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow, MaxDepth = 4
     };
@@ -21,12 +24,14 @@ internal sealed record AiTradingCycleJournal(int SchemaVersion, string Database,
             ?? throw new InvalidOperationException();
         var validPolicy = value.SchemaVersion switch {
             1 => value.RiskPolicy is null,
-            2 => value.RiskPolicy == DailyMultiAssetPolicy,
+            2 => value.RiskPolicy is DailyMultiAssetPolicy or DailyDiversifiedPolicy,
             _ => false
         };
+        var orderLimit = value.RiskPolicy == DailyDiversifiedPolicy ? DiversifiedPositionLimit : StandardOrderLimit;
         if (!validPolicy || value.DecisionIds is null || value.Symbols is null
-            || value.Symbols.Length is < 1 or > 10 || value.Symbols.Distinct(StringComparer.Ordinal).Count() != value.Symbols.Length
-            || value.DecisionIds.Length > 10 || value.DecisionIds.Contains(Guid.Empty)
+            || value.Symbols.Length < 1 || value.Symbols.Length > orderLimit
+            || value.Symbols.Distinct(StringComparer.Ordinal).Count() != value.Symbols.Length
+            || value.DecisionIds.Length > orderLimit || value.DecisionIds.Contains(Guid.Empty)
             || value.DecisionIds.Distinct().Count() != value.DecisionIds.Length || value.CaptureId == Guid.Empty
             || value.StartedAtUtc == default || value.StartedAtUtc.Kind != DateTimeKind.Utc
             || value.Stage is not ("INFERENCE" or "EXECUTION" or "PERFORMANCE" or "COMPLETED" or "ABANDONED")

@@ -290,9 +290,11 @@ and require disjoint decision identities as described in local operation.
    start must preserve the fitted feature history. Set `trusted_artifacts=true`
    only after verifying ownership and provenance of that fitted joblib.
    An independently assessed multi-asset paper strategy can explicitly select
-   `risk_profile="daily-multi-asset-v1"`; see the scoped policy and schema-v2
-   journal rules in [local operation](../ml/docs/local-operation.md). Leaving this
-   field out preserves the original cycle's minimum 0.70 confidence requirement.
+   `risk_profile="daily-multi-asset-v1"`. Market-feed mode also supports
+   `risk_profile="daily-diversified-v1"` for up to 25 positions and orders per
+   session. See the scoped policies and journal rules in
+   [local operation](../ml/docs/local-operation.md). The default profile requires
+   confidence of at least 0.70.
 5. Configure the dedicated `TWELVE_DATA_ML_API_KEY`. Sharing the configured website
    credential is an explicit alternative: set `share_website_quota=true` and add
    `website_secrets_path` with the absolute path of the existing Development
@@ -309,9 +311,9 @@ and require disjoint decision identities as described in local operation.
    ```
 
 The runner first checks the exact database, migrations, initialized portfolio,
-real provider, active model and effective risk policy. Confidence below 70% or
-short-selling configuration blocks this cycle. It then fetches daily
-split-adjusted inputs using the existing ingestion pipeline. The inclusive end
+real provider, active model and effective risk policy. Orders must meet their
+profile's confidence threshold and short selling is disabled. The runner then
+fetches daily split-adjusted inputs using the existing ingestion pipeline. The inclusive end
 is sent as `T23:59:59`, so the requested closed session is not lost at midnight
 ([Twelve Data's date/time selection contract](https://twelvedata.com/docs)).
 

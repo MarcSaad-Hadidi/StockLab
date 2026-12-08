@@ -2,7 +2,7 @@
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 import json
 import os
 from pathlib import Path
@@ -30,6 +30,10 @@ REQUIRED = {"schema_version", "backend_dll", "expected_database", "registry_path
             "share_website_quota", "interval_seconds"}
 STAGES = {"PREFLIGHT", "DATABASE_TARGET", "DATABASE_CONNECTION", "MIGRATIONS", "PROVIDER", "POLICY", "PORTFOLIO", "MODEL", "INPUTS", "JOURNAL",
           "RECONCILIATION", "INFERENCE", "EXECUTION", "PERFORMANCE", "COMPLETED"}
+DAILY_MULTI_ASSET = "daily-multi-asset-v1"
+DAILY_DIVERSIFIED = "daily-diversified-v1"
+DIVERSIFIED_POSITION_LIMIT = 25
+BACKEND_TIMEOUT_SECONDS = 600
 
 
 def validate_config(payload):
@@ -37,7 +41,8 @@ def validate_config(payload):
             or payload.keys() - REQUIRED - {"symbols", "market_feed_directory", "prefer_large_caps", "website_secrets_path", "risk_profile"}
             or ("symbols" in payload) == ("market_feed_directory" in payload)
             or "prefer_large_caps" in payload and ("market_feed_directory" not in payload or type(payload["prefer_large_caps"]) is not bool)
-            or "risk_profile" in payload and payload["risk_profile"] != "daily-multi-asset-v1"
+            or "risk_profile" in payload and payload["risk_profile"] not in (DAILY_MULTI_ASSET, DAILY_DIVERSIFIED)
+            or payload.get("risk_profile") == DAILY_DIVERSIFIED and "market_feed_directory" not in payload
             or type(payload["schema_version"]) is not int or payload["schema_version"] != 1
             or payload["trusted_artifacts"] is not True or type(payload["share_website_quota"]) is not bool
             or type(payload["interval_seconds"]) is not int or not 60 <= payload["interval_seconds"] <= 86400
@@ -116,7 +121,7 @@ def _process(command, *, environment):
         with ThreadPoolExecutor(max_workers=2) as readers:
             stdout, stderr = readers.submit(read, process.stdout), readers.submit(read, process.stderr)
             try:
-                code = process.wait(timeout=600)
+                code = process.wait(timeout=BACKEND_TIMEOUT_SECONDS)
                 result = stdout.result()
                 stderr.result()  # Drain and bound private diagnostics; never relay them.
                 return code, result
@@ -137,6 +142,8 @@ class BackendCycleError(Exception):
 
 def _backend(config, version, *, snapshot=None):
     market = "market_feed_directory" in config
+    profile = config.get("risk_profile")
+    diversified = profile == DAILY_DIVERSIFIED
     arguments = {"AiTradingCycle:ExpectedDatabase": config["expected_database"],
         "AiTradingCycle:RiskPolicy": "baseline-v1",
         "AiTradingCycle:MarketUniverse": str(market).lower(),
@@ -148,11 +155,15 @@ def _backend(config, version, *, snapshot=None):
         "AiDecisionPipeline:ModelName": config["model_name"], "AiDecisionPipeline:TrustedArtifacts": "true"}
     symbols = snapshot["symbols"] if market and snapshot is not None else config.get("symbols", [])
     arguments.update({f"AiDecisionPipeline:Symbols:{i}": symbol for i, symbol in enumerate(symbols)})
-    if config.get("risk_profile") == "daily-multi-asset-v1":
-        arguments.update({"AiTradingCycle:RiskPolicy": "daily-multi-asset-v1",
-            "AiTrader:Risk:MinimumConfidence": "0.65", "AiTrader:Risk:MaxPositionExposurePercent": "0.20",
-            "AiTrader:Risk:MaxCashAllocationPerTradePercent": "0.10", "AiTrader:Risk:MaxOpenPositions": "10",
+    if profile in (DAILY_MULTI_ASSET, DAILY_DIVERSIFIED):
+        arguments.update({"AiTradingCycle:RiskPolicy": profile,
+            "AiTrader:Risk:MinimumConfidence": "0.65",
+            "AiTrader:Risk:MaxPositionExposurePercent": "0.08" if diversified else "0.20",
+            "AiTrader:Risk:MaxCashAllocationPerTradePercent": "0.04" if diversified else "0.10",
+            "AiTrader:Risk:MaxOpenPositions": str(DIVERSIFIED_POSITION_LIMIT) if diversified else "10",
             "AiTrader:Risk:AllowShortSelling": "false"})
+        if diversified:
+            arguments["AiTrader:Risk:SplitCashAcrossOpenSlots"] = "true"
     if snapshot is None:
         arguments["AiTradingCycle:CheckOnly"] = "true"
     else:
@@ -178,8 +189,10 @@ def _backend(config, version, *, snapshot=None):
         ready = {"status": "READY", "stage": "PREFLIGHT"}
         if market:
             held, minimum = result.get("held_symbols"), result.get("minimum_confidence")
-            if (set(result) != {*ready, "held_symbols", "minimum_confidence"}
+            limits = {"max_open_positions": DIVERSIFIED_POSITION_LIMIT} if diversified else {}
+            if (set(result) != {*ready, "held_symbols", "minimum_confidence", *limits}
                     or any(result[key] != value for key, value in ready.items())
+                    or any(type(result[key]) is not int or result[key] != value for key, value in limits.items())
                     or not isinstance(held, list) or len(held) > 1000 or len(set(held)) != len(held)
                     or any(not isinstance(s, str) or re.fullmatch(SYMBOL_PATTERN, s) is None for s in held)
                     or type(minimum) not in {int, float} or not 0. <= minimum <= 1.):
@@ -205,6 +218,7 @@ def request_stop(config):
 
 def _run_pass(config, now):
     stage, state = "PREFLIGHT", config["state_directory"]
+    started = time.monotonic()
     health = {}
     try:
         previous = read_json(state / "status.json", limit=65536) or {}
@@ -217,7 +231,9 @@ def _run_pass(config, now):
                   "last_success_at_utc": last_success}
         save_raw(state / "status.json", health, overwrite=True)
         market = "market_feed_directory" in config
-        if market and not regular_session_open(now):
+        diversified = config.get("risk_profile") == DAILY_DIVERSIFIED
+        run_window = timedelta(seconds=BACKEND_TIMEOUT_SECONDS + 5 if diversified else 0)
+        if market and not regular_session_open(now, minimum_remaining=run_window):
             result = {"status": "WAITING_FOR_MARKET_OPEN", "stage": "DATA"}
             save_raw(state / "status.json", health | result, overwrite=True)
             return result
@@ -238,7 +254,8 @@ def _run_pass(config, now):
                 snapshot = prepare_market_orders(config["data_directory"], config["market_feed_directory"], active=active,
                     loaded=loaded, history_start=config["history_start"], today=now.date(),
                     held=set(preflight["held_symbols"]), minimum_confidence=preflight["minimum_confidence"],
-                    prefer_large_caps=config.get("prefer_large_caps", False))
+                    prefer_large_caps=config.get("prefer_large_caps", False),
+                    position_limit=preflight.get("max_open_positions"))
             except MarketDataPending:
                 result = {"status": "WAITING_FOR_MARKET_DATA", "stage": "DATA"}
                 save_raw(state / "status.json", health | result, overwrite=True)
@@ -246,6 +263,11 @@ def _run_pass(config, now):
             coverage = snapshot["coverage"] | {"selected": len(snapshot["symbols"]), "signals": snapshot["counts"]}
             if not snapshot["symbols"]:
                 result = {"status": "NO_ACTIONABLE_SIGNALS", "stage": "DATA", "session": snapshot["decision_date"], "market": coverage}
+                save_raw(state / "status.json", health | result, overwrite=True)
+                return result
+            if diversified and not regular_session_open(now + timedelta(seconds=time.monotonic() - started),
+                                                        minimum_remaining=run_window):
+                result = {"status": "WAITING_FOR_MARKET_OPEN", "stage": "DATA", "market": coverage}
                 save_raw(state / "status.json", health | result, overwrite=True)
                 return result
         else:

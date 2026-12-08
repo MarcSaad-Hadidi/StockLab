@@ -6,11 +6,12 @@ namespace StockLab.Infrastructure.Trading;
 
 public static class AiTradeExecutionRegistration
 {
-    public static IServiceCollection AddAiTradeExecution(this IServiceCollection services)
+    public static IServiceCollection AddAiTradeExecution(this IServiceCollection services, bool reuseCycleQuotes = false)
     {
-        // Reuse rate limiting and in-flight deduplication, without the website's completed-quote cache.
-        services.AddKeyedSingleton<IMarketDataProvider>("Execution", (provider, _) =>
-            provider.GetRequiredService<DeduplicatingMarketDataProvider>());
+        // The diversified child shares bounded, session-validated quotes across all of its paper orders.
+        services.AddKeyedSingleton<IMarketDataProvider>("Execution", (provider, _) => reuseCycleQuotes
+            ? provider.GetRequiredService<IMarketDataProvider>()
+            : provider.GetRequiredService<DeduplicatingMarketDataProvider>());
         services.AddScoped<IAiTradeExecutionService, AiPaperTradingEngine>();
         return services;
     }

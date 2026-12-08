@@ -220,6 +220,65 @@ public sealed class AiTradingCycleCommandTests : IDisposable
     public Task Named_multi_asset_policy_preserves_real_sql_cash_and_replay_identity()
         => AssertNamedPolicyAsync(sql: true);
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Diversified_market_cycle_fills_twenty_five_distinct_positions_with_own_signals(bool missingQuote)
+    {
+        await using var f = await AiRiskExecutionTests.Fixture();
+        f.ValuationMarket.Prices["LEGACYA"] = f.ValuationMarket.Prices["LEGACYB"] = 100m;
+        await f.ExecuteAsync("LEGACYA", quantity: 100m);
+        await f.ExecuteAsync("LEGACYB", quantity: 100m);
+        var symbols = Enumerable.Range(1, 23).Select(index => $"STOCK{index:D2}").Concat(["WEAK", "WAIT"]).ToArray();
+        foreach (var symbol in symbols)
+            f.ExecutionMarket.Prices[symbol] = f.ValuationMarket.Prices[symbol] = 100m;
+        var inference = new AiDecisionPipelineTests.Inference();
+        inference.Batch = inference.Batch with { Decisions = symbols.Select(symbol => symbol switch
+        {
+            "WEAK" => new AiInferenceSignal(symbol, AiTradingSignal.Buy, .64m),
+            "WAIT" => new AiInferenceSignal(symbol, AiTradingSignal.Hold, .99m),
+            _ => new AiInferenceSignal(symbol, AiTradingSignal.Buy, .65m)
+        }).ToArray() };
+        var settings = Settings();
+        settings["AiTradingCycle:RiskPolicy"] = "daily-diversified-v1";
+        settings["AiTradingCycle:MarketUniverse"] = "true";
+        settings["AiTrader:Risk:MinimumConfidence"] = "0.65";
+        settings["AiTrader:Risk:MaxPositionExposurePercent"] = "0.08";
+        settings["AiTrader:Risk:MaxCashAllocationPerTradePercent"] = "0.04";
+        settings["AiTrader:Risk:MaxOpenPositions"] = "25";
+        settings["AiTrader:Risk:SplitCashAcrossOpenSlots"] = "true";
+        var policy = settings.GetSection(AiRiskOptions.SectionName).Get<AiRiskOptions>()!;
+        await using var services = Services(f, inference, policy: policy, symbols: symbols);
+        await using var db = f.CreateDbContext();
+
+        if (missingQuote)
+        {
+            f.ExecutionMarket.Quote = (symbol, _) => symbol == symbols[0]
+                ? null : new(symbol, "USD", 100, null, null, null, AiCurrentPositionsFixture.Now);
+            var interrupted = new StringWriter();
+            Assert.Equal(1, await AiTradingCycleCommand.RunAsync(services, settings, interrupted));
+            Assert.Contains("EXECUTION", interrupted.ToString());
+            Assert.Equal(24, await db.AiTraderPositions.CountAsync());
+            f.ExecutionMarket.Quote = null;
+        }
+
+        var output = new StringWriter();
+        Assert.Equal(0, await AiTradingCycleCommand.RunAsync(services, settings, output));
+        using var result = JsonDocument.Parse(output.ToString());
+        Assert.Equal(23, result.RootElement.GetProperty("executed").GetInt32());
+        Assert.Equal(1, result.RootElement.GetProperty("rejected").GetInt32());
+        Assert.Equal(1, result.RootElement.GetProperty("hold").GetInt32());
+        var holdings = await db.AiTraderPositions.Select(position => position.Symbol).OrderBy(symbol => symbol).ToArrayAsync();
+        Assert.Equal(symbols.Take(23).Concat(["LEGACYA", "LEGACYB"]).Order(), holdings);
+        Assert.InRange((await db.AiTraderPortfolios.SingleAsync()).CashBalance, 0m, .01m);
+        Assert.Equal(0, await AiTradingCycleCommand.RunAsync(services, settings, new StringWriter()));
+        Assert.Equal(1, inference.Calls);
+        Assert.Equal(25, await db.AiTrades.CountAsync());
+        var risk = new AiRiskManager(services.GetRequiredService<IAiTraderPortfolioService>(), Options.Create(policy));
+        var refused = await risk.EvaluateAsync(new("EXTRA", AiTradingSignal.Buy, .99m, 100m));
+        Assert.Equal(AiRiskRejectionReason.MaxPositionsReached, refused.RejectionReason);
+    }
+
     private async Task AssertNamedPolicyAsync(bool sql)
     {
         await using var f = await AiRiskExecutionTests.Fixture(sql: sql);

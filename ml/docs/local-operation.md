@@ -28,14 +28,23 @@ prices and a positive-volume bar for the required session. The cycle skips a
 listing when the symbol has multiple possible execution venues, its current
 bar is absent or its feature history is too short. SPY is reserved for comparison.
 
-The active paper model scores the available stocks individually. The runner
-selects up to ten actions per session. Eligible sales of held stocks go first,
-then eligible buys of new stocks, then adds to existing positions. Confidence
-and symbol give a stable order within each group. The configured backend
-confidence, cash and exposure checks apply to every submitted order.
+The active paper model scores the available stocks individually. Eligible sales
+of held stocks go first, then eligible buys of new stocks, then adds to existing
+positions. Confidence and symbol give a stable order within each group. The
+configured backend confidence, cash and exposure checks apply to every order.
 The selected stock histories and their priority are frozen for the session.
 The backend reruns inference on those histories and submits orders in the
 recorded priority. Retrying the same session uses the durable decision IDs.
+
+Select `risk_profile="daily-diversified-v1"` with the market feed to allow up to
+25 open positions and 25 orders per session. Each purchase requires a score of
+at least 0.65, uses at most 4% of portfolio value and is subject to an 8%
+exposure limit per stock. The paper engine splits available cash across open
+slots and prioritizes new stocks. This profile spaces Twelve Data requests and
+reuses session-validated quotes within the child process for up to ten minutes.
+If a quote is unavailable, the other decisions can proceed and the unresolved
+decision can retry during that session. Switch policies on a new session after
+the previous journals are terminal, retaining the original state directory.
 
 Set `prefer_large_caps` to `true` to prioritize larger companies within each
 group of eligible buys. Add a `capitalizations.json` file with an
@@ -92,9 +101,8 @@ After an explicit historical assessment, a private cycle config may select
 backend child process only. The HTTP service and unnamed cycles retain their
 existing defaults (at least 0.70 for an unnamed cycle). It does not change the ML
 BUY/SELL thresholds or manufacture calibrated probabilities. Unknown profiles or
-mismatched limits fail before inference. Use a fresh state scope: schema-v2
-journals pin the profile and cannot be replayed/resumed under another policy;
-legacy schema-v1 journals remain valid for unnamed cycles. Historical activity
+mismatched limits fail before inference. Schema-v2 journals pin the profile
+for that session. Legacy schema-v1 journals remain valid for unnamed cycles. Historical activity
 and profit are screening evidence, not prospective guarantees.
 
 The runner and actual backend entry point explicitly default the command-line

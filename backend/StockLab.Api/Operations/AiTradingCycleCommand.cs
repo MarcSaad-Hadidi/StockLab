@@ -40,11 +40,17 @@ public static class AiTradingCycleCommand
             var riskPolicy = provider.GetRequiredService<IOptions<AiRiskOptions>>().Value;
             var riskProfile = configuration["AiTradingCycle:RiskPolicy"];
             if (riskProfile == "baseline-v1") riskProfile = null;
+            var marketUniverse = configuration.GetValue<bool>("AiTradingCycle:MarketUniverse");
+            var diversified = riskProfile == AiTradingCycleJournal.DailyDiversifiedPolicy;
             var matchingPolicy = riskProfile switch {
-                null => riskPolicy.MinimumConfidence >= .70m,
+                null => riskPolicy.MinimumConfidence >= .70m && !riskPolicy.SplitCashAcrossOpenSlots,
                 AiTradingCycleJournal.DailyMultiAssetPolicy => riskPolicy.MinimumConfidence == .65m
                     && riskPolicy.MaxPositionExposurePercent == .20m
-                    && riskPolicy.MaxCashAllocationPerTradePercent == .10m && riskPolicy.MaxOpenPositions == 10,
+                    && riskPolicy.MaxCashAllocationPerTradePercent == .10m && riskPolicy.MaxOpenPositions == 10
+                    && !riskPolicy.SplitCashAcrossOpenSlots,
+                AiTradingCycleJournal.DailyDiversifiedPolicy => marketUniverse && riskPolicy.MinimumConfidence == .65m
+                    && riskPolicy.MaxPositionExposurePercent == .08m && riskPolicy.MaxCashAllocationPerTradePercent == .04m
+                    && riskPolicy.MaxOpenPositions == AiTradingCycleJournal.DiversifiedPositionLimit && riskPolicy.SplitCashAcrossOpenSlots,
                 _ => false
             };
             if (!riskPolicy.IsValid() || !matchingPolicy) throw new InvalidOperationException();
@@ -54,10 +60,10 @@ public static class AiTradingCycleCommand
             stage = "MODEL";
             var modelName = configuration["AiTradingCycle:ModelName"];
             var modelVersion = configuration["AiTradingCycle:ModelVersion"];
-            var marketUniverse = configuration.GetValue<bool>("AiTradingCycle:MarketUniverse");
             var checkOnly = configuration.GetValue<bool>("AiTradingCycle:CheckOnly");
             var proposed = provider.GetRequiredService<IOptions<AiDecisionPipelineOptions>>().Value.Symbols;
-            if (proposed is null || proposed.Length > 10 || proposed.Length == 0 && !(checkOnly && marketUniverse)
+            var orderLimit = diversified ? AiTradingCycleJournal.DiversifiedPositionLimit : AiTradingCycleJournal.StandardOrderLimit;
+            if (proposed is null || proposed.Length > orderLimit || proposed.Length == 0 && !(checkOnly && marketUniverse)
                 || proposed.Distinct(StringComparer.Ordinal).Count() != proposed.Length
                 || proposed.Any(s => string.IsNullOrWhiteSpace(s) || s != s.ToUpperInvariant() || s.Length > 32))
                 throw new InvalidOperationException();
@@ -71,11 +77,14 @@ public static class AiTradingCycleCommand
             await VerifyModel();
             if (checkOnly)
             {
-                var ready = marketUniverse ? JsonSerializer.Serialize(new { status = "READY", stage = "PREFLIGHT",
-                    held_symbols = portfolio.Positions.Where(p => p.Quantity > 0m).Select(p => p.Symbol).Order(StringComparer.Ordinal),
-                    minimum_confidence = riskPolicy.MinimumConfidence })
-                    : JsonSerializer.Serialize(new { status = "READY", stage = "PREFLIGHT" });
-                await output.WriteLineAsync(ready);
+                var ready = new Dictionary<string, object> { ["status"] = "READY", ["stage"] = "PREFLIGHT" };
+                if (marketUniverse)
+                {
+                    ready["held_symbols"] = portfolio.Positions.Where(p => p.Quantity > 0m).Select(p => p.Symbol).Order(StringComparer.Ordinal);
+                    ready["minimum_confidence"] = riskPolicy.MinimumConfidence;
+                    if (diversified) ready["max_open_positions"] = riskPolicy.MaxOpenPositions;
+                }
+                await output.WriteLineAsync(JsonSerializer.Serialize(ready));
                 return 0;
             }
             stage = "INPUTS";
@@ -179,13 +188,20 @@ public static class AiTradingCycleCommand
             if (!replay)
             {
                 stage = "EXECUTION";
+                var unresolved = false;
                 foreach (var id in journal.DecisionIds)
                 {
                     VerifyInput();
                     await VerifyModel();
                     var result = await provider.GetRequiredService<IAiRiskExecutionService>().ExecuteAsync(id, cancellationToken);
+                    if (diversified && result.Status == "FAILED")
+                    {
+                        unresolved = true;
+                        continue;
+                    }
                     if (result.Status is not ("EXECUTED" or "REJECTED" or "HOLD")) throw new InvalidOperationException();
                 }
+                if (unresolved) throw new InvalidOperationException();
                 stage = "PERFORMANCE";
                 journal = journal with { Stage = stage, FailureCode = null };
                 journal.Save(journalPath);

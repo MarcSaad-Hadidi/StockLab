@@ -1,4 +1,4 @@
-from datetime import date
+from datetime import UTC, date, datetime, timedelta
 
 import pandas as pd
 
@@ -24,6 +24,32 @@ def test_large_caps_have_priority_only_after_their_own_signal_qualifies():
     capitals = {"AAPL": 4000, "MSFT": 3400, "CVX": 410, "NVDA": 3000}
 
     assert select_orders(decisions, set(), .65, capitalizations=capitals) == ["MSFT", "CVX"]
+
+
+def test_diversified_portfolio_reserves_slots_for_distinct_buy_signals():
+    from stocklab_ml.operational_market import select_orders
+
+    fresh = [f"NEW{number:02}" for number in range(26)]
+    decisions = pd.DataFrame({
+        "symbol": ["EXIT", "CORE", "WEAK", "WAIT", "UNOWNED", *fresh],
+        "signal": ["SELL", "BUY", "BUY", "HOLD", "SELL", *(["BUY"] * len(fresh))],
+        "confidence": [.85, .90, .64, .99, .99, *([.65] * len(fresh))],
+    })
+    caps = {"CORE": 2000, "WEAK": 3000, "WAIT": 4000}
+
+    assert select_orders(decisions, {"EXIT", "CORE"}, .65, capitalizations=caps, position_limit=25) == [
+        "EXIT", *fresh[:24]]
+    assert select_orders(decisions, {"EXIT", "CORE", *fresh[:23]}, .65, position_limit=25) == [
+        "EXIT", "NEW23", "CORE", *fresh[:22]]
+
+
+def test_wider_cycle_requires_time_to_finish_before_an_early_close():
+    from stocklab_ml.operational_market import regular_session_open
+
+    now = datetime(2026, 12, 24, 17, 54, tzinfo=UTC)
+    assert regular_session_open(now)
+    assert not regular_session_open(now, minimum_remaining=timedelta(minutes=10))
+    assert regular_session_open(now - timedelta(minutes=5), minimum_remaining=timedelta(minutes=10))
 
 
 def test_market_inputs_admit_new_tickers_and_skip_stale_funds_and_ambiguous_listings():

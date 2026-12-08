@@ -50,6 +50,8 @@ var applicationArgs = args.Where(argument =>
     argument is not "--initialize-ai-trader" and not "--check-ai-trader" and not "--run-ai-decisions" and not "--execute-ai-decisions" and not "--capture-ai-performance" and not "--run-ai-trader-cycle").ToArray();
 if (runAiTraderCycle) applicationArgs = ["--AiTradingCycle:RiskPolicy=baseline-v1", .. applicationArgs];
 var builder = WebApplication.CreateBuilder(applicationArgs);
+var diversifiedCycle = runAiTraderCycle
+    && builder.Configuration["AiTradingCycle:RiskPolicy"] == AiTradingCycleJournal.DailyDiversifiedPolicy;
 // Provider logs can reveal private database errors before the operator's sanitized catch runs.
 if (runAiDecisions || executeAiDecisions || captureAiPerformance || runAiTraderCycle) builder.Logging.ClearProviders();
 
@@ -111,7 +113,7 @@ builder.Services.AddPersonalPortfolioHistory(builder.Configuration);
 builder.Services.AddAiTraderPortfolio();
 builder.Services.AddAiCurrentPositions();
 builder.Services.AddAiRiskManager(builder.Configuration);
-builder.Services.AddAiTradeExecution();
+builder.Services.AddAiTradeExecution(reuseCycleQuotes: diversifiedCycle);
 builder.Services.AddAiDecisionHistory();
 builder.Services.Configure<AiDecisionPipelineOptions>(builder.Configuration.GetSection(AiDecisionPipelineOptions.SectionName));
 builder.Services.AddScoped<IAiDecisionInferenceProvider, PythonAiDecisionInferenceProvider>();
@@ -271,6 +273,16 @@ builder.Services.AddOptions<MarketDataRateLimitOptions>()
     .Bind(builder.Configuration.GetSection(MarketDataRateLimitOptions.SectionName))
     .Validate(options => options.IsValid(), MarketDataRateLimitOptions.ValidationMessage)
     .ValidateOnStart();
+if (diversifiedCycle)
+{
+    builder.Services.PostConfigure<MarketDataCacheOptions>(options => options.QuoteTtl = TimeSpan.FromMinutes(10));
+    builder.Services.PostConfigure<MarketDataRateLimitOptions>(options =>
+    {
+        options.PermitLimit = 1;
+        options.Window = TimeSpan.FromSeconds(10);
+        options.QueueLimit = 1;
+    });
+}
 builder.Services.AddSingleton<System.Threading.RateLimiting.RateLimiter>(services =>
     services.GetRequiredService<Microsoft.Extensions.Options.IOptions<MarketDataRateLimitOptions>>().Value.CreateLimiter());
 builder.Services.AddSingleton<RateLimitedMarketDataProvider>(services => new RateLimitedMarketDataProvider(
