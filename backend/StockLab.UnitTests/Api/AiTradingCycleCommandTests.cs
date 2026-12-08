@@ -220,6 +220,33 @@ public sealed class AiTradingCycleCommandTests : IDisposable
     public Task Named_multi_asset_policy_preserves_real_sql_cash_and_replay_identity()
         => AssertNamedPolicyAsync(sql: true);
 
+    [Fact]
+    public async Task Bulk_cycle_binds_closing_marks_to_the_session_journal()
+    {
+        await using var f = await AiRiskExecutionTests.Fixture();
+        var inference = new AiDecisionPipelineTests.Inference();
+        var policy = new AiRiskOptions { MinimumConfidence = .65m, MaxOpenPositions = 1000,
+            MaxPositionExposurePercent = .002m, MaxCashAllocationPerTradePercent = .001m,
+            SplitCashAcrossOpenSlots = true };
+        await using var services = Services(f, inference, policy: policy);
+        var settings = Settings();
+        settings["AiTradingCycle:RiskPolicy"] = "daily-bulk-v1";
+        settings["AiTradingCycle:MarketUniverse"] = "true";
+        settings["AiTradingCycle:ClosingMarksSha256"] = new string('a', 64);
+        Assert.Equal(0, await AiTradingCycleCommand.RunAsync(services, settings, new StringWriter()));
+
+        using var journal = JsonDocument.Parse(File.ReadAllText(Path.Combine(root, "state", "session-2026-10-02.json")));
+        Assert.Equal(3, journal.RootElement.GetProperty("SchemaVersion").GetInt32());
+        Assert.Equal(new string('a', 64), journal.RootElement.GetProperty("ClosingMarksSha256").GetString());
+        var before = await f.StateAsync();
+        settings["AiTradingCycle:ClosingMarksSha256"] = new string('b', 64);
+        var output = new StringWriter();
+        Assert.Equal(1, await AiTradingCycleCommand.RunAsync(services, settings, output));
+        Assert.Contains("JOURNAL", output.ToString());
+        Assert.Equal(before, await f.StateAsync());
+        Assert.Equal(1, inference.Calls);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

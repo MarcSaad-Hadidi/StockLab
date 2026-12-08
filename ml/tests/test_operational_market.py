@@ -52,6 +52,37 @@ def test_wider_cycle_requires_time_to_finish_before_an_early_close():
     assert regular_session_open(now - timedelta(minutes=5), minimum_remaining=timedelta(minutes=10))
 
 
+def test_large_portfolio_capacity_is_independent_of_the_daily_quote_budget():
+    from stocklab_ml.operational_market import select_orders
+
+    symbols = [f"STOCK{number:04}" for number in range(100)]
+    decisions = pd.DataFrame({"symbol": ["WEAK", *symbols], "signal": "BUY", "confidence": [.64] + [.65] * 100})
+    assert select_orders(decisions, set(), .65, position_limit=1000, order_limit=50) == symbols[:50]
+    held = {f"HELD{number:04}" for number in range(999)}
+    assert select_orders(decisions, held, .65, position_limit=1000, order_limit=50) == [symbols[0]]
+
+
+def test_bulk_marks_preserve_the_source_date_for_a_held_stock_with_no_new_close(tmp_path):
+    import hashlib
+    import json
+
+    from stocklab_ml.operational_market import _closing_marks
+
+    day = date(2026, 12, 7)
+    earlier = tmp_path / "2026-12-04"
+    earlier.mkdir()
+    old_mark = {"price": 44.5, "as_of_utc": "2026-12-04T21:00:00+00:00"}
+    snapshot = json.dumps({"session": "2026-12-04", "marks": {"HELD": old_mark, "OTHER": old_mark}})
+    (earlier / "closing-marks.json").write_text(snapshot, encoding="utf-8")
+    (earlier / "selection.json").write_text(
+        json.dumps({"closing_marks_sha256": hashlib.sha256(snapshot.encode()).hexdigest()}), encoding="utf-8")
+    frame = pd.DataFrame({"date": pd.to_datetime([day, date(2026, 12, 8)]),
+                          "symbol": ["ACTIVE", "FUTURE"], "close": [75.0, 100.0]})
+    result = _closing_marks(frame, tmp_path, day, {"HELD"})["marks"]
+    assert result == {"ACTIVE": {"price": 75.0, "as_of_utc": "2026-12-07T21:00:00+00:00"},
+                      "HELD": old_mark}
+
+
 def test_market_inputs_admit_new_tickers_and_skip_stale_funds_and_ambiguous_listings():
     from stocklab_ml.operational_market import market_histories
 

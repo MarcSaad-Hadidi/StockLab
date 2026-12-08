@@ -32,7 +32,15 @@ STAGES = {"PREFLIGHT", "DATABASE_TARGET", "DATABASE_CONNECTION", "MIGRATIONS", "
           "RECONCILIATION", "INFERENCE", "EXECUTION", "PERFORMANCE", "COMPLETED"}
 DAILY_MULTI_ASSET = "daily-multi-asset-v1"
 DAILY_DIVERSIFIED = "daily-diversified-v1"
+DAILY_BULK = "daily-bulk-v1"
 DIVERSIFIED_POSITION_LIMIT = 25
+BULK_POSITION_LIMIT = 1000
+BULK_ORDER_LIMIT = 50
+CYCLE_POLICIES = {
+    DAILY_MULTI_ASSET: ("0.20", "0.10", 10),
+    DAILY_DIVERSIFIED: ("0.08", "0.04", DIVERSIFIED_POSITION_LIMIT),
+    DAILY_BULK: ("0.002", "0.001", BULK_POSITION_LIMIT),
+}
 BACKEND_TIMEOUT_SECONDS = 600
 
 
@@ -41,8 +49,8 @@ def validate_config(payload):
             or payload.keys() - REQUIRED - {"symbols", "market_feed_directory", "prefer_large_caps", "website_secrets_path", "risk_profile"}
             or ("symbols" in payload) == ("market_feed_directory" in payload)
             or "prefer_large_caps" in payload and ("market_feed_directory" not in payload or type(payload["prefer_large_caps"]) is not bool)
-            or "risk_profile" in payload and payload["risk_profile"] not in (DAILY_MULTI_ASSET, DAILY_DIVERSIFIED)
-            or payload.get("risk_profile") == DAILY_DIVERSIFIED and "market_feed_directory" not in payload
+            or "risk_profile" in payload and payload["risk_profile"] not in tuple(CYCLE_POLICIES)
+            or payload.get("risk_profile") in (DAILY_DIVERSIFIED, DAILY_BULK) and "market_feed_directory" not in payload
             or type(payload["schema_version"]) is not int or payload["schema_version"] != 1
             or payload["trusted_artifacts"] is not True or type(payload["share_website_quota"]) is not bool
             or type(payload["interval_seconds"]) is not int or not 60 <= payload["interval_seconds"] <= 86400
@@ -143,7 +151,8 @@ class BackendCycleError(Exception):
 def _backend(config, version, *, snapshot=None):
     market = "market_feed_directory" in config
     profile = config.get("risk_profile")
-    diversified = profile == DAILY_DIVERSIFIED
+    bulk = profile == DAILY_BULK
+    diversified = profile in (DAILY_DIVERSIFIED, DAILY_BULK)
     arguments = {"AiTradingCycle:ExpectedDatabase": config["expected_database"],
         "AiTradingCycle:RiskPolicy": "baseline-v1",
         "AiTradingCycle:MarketUniverse": str(market).lower(),
@@ -155,12 +164,13 @@ def _backend(config, version, *, snapshot=None):
         "AiDecisionPipeline:ModelName": config["model_name"], "AiDecisionPipeline:TrustedArtifacts": "true"}
     symbols = snapshot["symbols"] if market and snapshot is not None else config.get("symbols", [])
     arguments.update({f"AiDecisionPipeline:Symbols:{i}": symbol for i, symbol in enumerate(symbols)})
-    if profile in (DAILY_MULTI_ASSET, DAILY_DIVERSIFIED):
+    if profile in CYCLE_POLICIES:
+        exposure, allocation, count = CYCLE_POLICIES[profile]
         arguments.update({"AiTradingCycle:RiskPolicy": profile,
             "AiTrader:Risk:MinimumConfidence": "0.65",
-            "AiTrader:Risk:MaxPositionExposurePercent": "0.08" if diversified else "0.20",
-            "AiTrader:Risk:MaxCashAllocationPerTradePercent": "0.04" if diversified else "0.10",
-            "AiTrader:Risk:MaxOpenPositions": str(DIVERSIFIED_POSITION_LIMIT) if diversified else "10",
+            "AiTrader:Risk:MaxPositionExposurePercent": exposure,
+            "AiTrader:Risk:MaxCashAllocationPerTradePercent": allocation,
+            "AiTrader:Risk:MaxOpenPositions": str(count),
             "AiTrader:Risk:AllowShortSelling": "false"})
         if diversified:
             arguments["AiTrader:Risk:SplitCashAcrossOpenSlots"] = "true"
@@ -170,6 +180,9 @@ def _backend(config, version, *, snapshot=None):
         arguments.update({"AiTradingCycle:DecisionDate": snapshot["decision_date"],
             "AiTradingCycle:PreparedUtcDate": snapshot["as_of_utc_date"], "AiTradingCycle:DatasetSha256": snapshot["sha256"],
             "AiDecisionPipeline:DatasetPath": str(snapshot["dataset_path"])})
+        if bulk:
+            arguments.update({"AiTradingCycle:ClosingMarksPath": str(snapshot["closing_marks_path"]),
+                              "AiTradingCycle:ClosingMarksSha256": snapshot["closing_marks_sha256"]})
     executable = shutil.which("dotnet")
     if executable is None:
         raise ValueError("Backend runtime is unavailable.")
@@ -189,7 +202,9 @@ def _backend(config, version, *, snapshot=None):
         ready = {"status": "READY", "stage": "PREFLIGHT"}
         if market:
             held, minimum = result.get("held_symbols"), result.get("minimum_confidence")
-            limits = {"max_open_positions": DIVERSIFIED_POSITION_LIMIT} if diversified else {}
+            limits = {"max_open_positions": CYCLE_POLICIES[profile][2]} if diversified else {}
+            if bulk:
+                limits["max_orders"] = BULK_ORDER_LIMIT
             if (set(result) != {*ready, "held_symbols", "minimum_confidence", *limits}
                     or any(result[key] != value for key, value in ready.items())
                     or any(type(result[key]) is not int or result[key] != value for key, value in limits.items())
@@ -231,7 +246,8 @@ def _run_pass(config, now):
                   "last_success_at_utc": last_success}
         save_raw(state / "status.json", health, overwrite=True)
         market = "market_feed_directory" in config
-        diversified = config.get("risk_profile") == DAILY_DIVERSIFIED
+        bulk = config.get("risk_profile") == DAILY_BULK
+        diversified = bulk or config.get("risk_profile") == DAILY_DIVERSIFIED
         run_window = timedelta(seconds=BACKEND_TIMEOUT_SECONDS + 5 if diversified else 0)
         if market and not regular_session_open(now, minimum_remaining=run_window):
             result = {"status": "WAITING_FOR_MARKET_OPEN", "stage": "DATA"}
@@ -255,7 +271,8 @@ def _run_pass(config, now):
                     loaded=loaded, history_start=config["history_start"], today=now.date(),
                     held=set(preflight["held_symbols"]), minimum_confidence=preflight["minimum_confidence"],
                     prefer_large_caps=config.get("prefer_large_caps", False),
-                    position_limit=preflight.get("max_open_positions"))
+                    position_limit=preflight.get("max_open_positions"), order_limit=preflight.get("max_orders"),
+                    use_closing_marks=bulk)
             except MarketDataPending:
                 result = {"status": "WAITING_FOR_MARKET_DATA", "stage": "DATA"}
                 save_raw(state / "status.json", health | result, overwrite=True)

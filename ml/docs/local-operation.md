@@ -46,6 +46,16 @@ If a quote is unavailable, the other decisions can proceed and the unresolved
 decision can retry during that session. Switch policies on a new session after
 the previous journals are terminal, retaining the original state directory.
 
+For a larger paper portfolio, `risk_profile="daily-bulk-v1"` permits 1,000
+open positions and 50 orders per session. Its allocation and exposure ceilings
+are 0.10% per purchase and 0.20% per position. It values holdings from a hashed
+batch of observed closes while the paper engine still requires a quote from the
+execution session for the stock being traded. A held stock without a fresh
+close can retain its last verified observation with its original timestamp.
+The API can value a large paper account from captured observations and
+executed prices between captures. Each submitted order requires the stock's
+own qualifying signal.
+
 Set `prefer_large_caps` to `true` to prioritize larger companies within each
 group of eligible buys. Add a `capitalizations.json` file with an
 `observed_at_utc` timestamp and a `usd` object mapping symbols to positive

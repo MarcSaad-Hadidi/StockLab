@@ -42,6 +42,7 @@ public static class AiTradingCycleCommand
             if (riskProfile == "baseline-v1") riskProfile = null;
             var marketUniverse = configuration.GetValue<bool>("AiTradingCycle:MarketUniverse");
             var diversified = riskProfile == AiTradingCycleJournal.DailyDiversifiedPolicy;
+            var bulk = riskProfile == AiTradingCycleJournal.DailyBulkPolicy;
             var matchingPolicy = riskProfile switch {
                 null => riskPolicy.MinimumConfidence >= .70m && !riskPolicy.SplitCashAcrossOpenSlots,
                 AiTradingCycleJournal.DailyMultiAssetPolicy => riskPolicy.MinimumConfidence == .65m
@@ -51,6 +52,9 @@ public static class AiTradingCycleCommand
                 AiTradingCycleJournal.DailyDiversifiedPolicy => marketUniverse && riskPolicy.MinimumConfidence == .65m
                     && riskPolicy.MaxPositionExposurePercent == .08m && riskPolicy.MaxCashAllocationPerTradePercent == .04m
                     && riskPolicy.MaxOpenPositions == AiTradingCycleJournal.DiversifiedPositionLimit && riskPolicy.SplitCashAcrossOpenSlots,
+                AiTradingCycleJournal.DailyBulkPolicy => marketUniverse && riskPolicy.MinimumConfidence == .65m
+                    && riskPolicy.MaxPositionExposurePercent == .002m && riskPolicy.MaxCashAllocationPerTradePercent == .001m
+                    && riskPolicy.MaxOpenPositions == AiTradingCycleJournal.BulkPositionLimit && riskPolicy.SplitCashAcrossOpenSlots,
                 _ => false
             };
             if (!riskPolicy.IsValid() || !matchingPolicy) throw new InvalidOperationException();
@@ -62,7 +66,7 @@ public static class AiTradingCycleCommand
             var modelVersion = configuration["AiTradingCycle:ModelVersion"];
             var checkOnly = configuration.GetValue<bool>("AiTradingCycle:CheckOnly");
             var proposed = provider.GetRequiredService<IOptions<AiDecisionPipelineOptions>>().Value.Symbols;
-            var orderLimit = diversified ? AiTradingCycleJournal.DiversifiedPositionLimit : AiTradingCycleJournal.StandardOrderLimit;
+            var orderLimit = AiTradingCycleJournal.OrderLimit(riskProfile);
             if (proposed is null || proposed.Length > orderLimit || proposed.Length == 0 && !(checkOnly && marketUniverse)
                 || proposed.Distinct(StringComparer.Ordinal).Count() != proposed.Length
                 || proposed.Any(s => string.IsNullOrWhiteSpace(s) || s != s.ToUpperInvariant() || s.Length > 32))
@@ -82,7 +86,8 @@ public static class AiTradingCycleCommand
                 {
                     ready["held_symbols"] = portfolio.Positions.Where(p => p.Quantity > 0m).Select(p => p.Symbol).Order(StringComparer.Ordinal);
                     ready["minimum_confidence"] = riskPolicy.MinimumConfidence;
-                    if (diversified) ready["max_open_positions"] = riskPolicy.MaxOpenPositions;
+                    if (diversified || bulk) ready["max_open_positions"] = riskPolicy.MaxOpenPositions;
+                    if (bulk) ready["max_orders"] = orderLimit;
                 }
                 await output.WriteLineAsync(JsonSerializer.Serialize(ready));
                 return 0;
@@ -95,11 +100,13 @@ public static class AiTradingCycleCommand
             var prepared = ParseDate("AiTradingCycle:PreparedUtcDate");
             var dataset = configuration["AiDecisionPipeline:DatasetPath"];
             var hash = configuration["AiTradingCycle:DatasetSha256"];
+            var closingMarksHash = bulk ? configuration["AiTradingCycle:ClosingMarksSha256"] : null;
             var directory = configuration["AiTradingCycle:StateDirectory"];
             if (prepared != today || session >= today || session < today.AddDays(-7)
                 || string.IsNullOrWhiteSpace(dataset) || !Path.IsPathFullyQualified(dataset)
                 || string.IsNullOrWhiteSpace(directory) || !Path.IsPathFullyQualified(directory)
-                || hash is null || !Regex.IsMatch(hash, "\\A[a-f0-9]{64}\\z"))
+                || hash is null || !Regex.IsMatch(hash, "\\A[a-f0-9]{64}\\z")
+                || bulk && (closingMarksHash is null || !Regex.IsMatch(closingMarksHash, "\\A[a-f0-9]{64}\\z")))
                 throw new InvalidOperationException();
             void VerifyInput()
             {
@@ -150,7 +157,7 @@ public static class AiTradingCycleCommand
                 var saved = AiTradingCycleJournal.Read(journalPath);
                 if (saved.Database != database || saved.Session != session || saved.ModelName != modelName
                     || saved.ModelVersion != modelVersion || saved.DatasetSha256 != hash || !saved.Symbols.SequenceEqual(symbols)
-                    || saved.RiskPolicy != riskProfile
+                    || saved.RiskPolicy != riskProfile || saved.ClosingMarksSha256 != closingMarksHash
                     || saved.StartedAtUtc > clock.GetUtcNow().UtcDateTime || saved.Stage == "ABANDONED")
                     throw new InvalidOperationException();
                 journal = saved;
@@ -161,8 +168,10 @@ public static class AiTradingCycleCommand
                     && d.ModelName == modelName && d.ModelVersion == modelVersion
                     && symbols.Contains(d.Symbol), cancellationToken))
                     throw new InvalidOperationException();
-                journal = new(riskProfile is null ? 1 : 2, database, session, modelName!, modelVersion!, symbols, hash, [],
-                    Guid.NewGuid(), clock.GetUtcNow().UtcDateTime, "INFERENCE", RiskPolicy: riskProfile);
+                var schemaVersion = bulk ? 3 : riskProfile is null ? 1 : 2;
+                journal = new(schemaVersion, database, session, modelName!, modelVersion!, symbols, hash, [],
+                    Guid.NewGuid(), clock.GetUtcNow().UtcDateTime, "INFERENCE",
+                    RiskPolicy: riskProfile, ClosingMarksSha256: closingMarksHash);
                 journal.Save(journalPath);
             }
             var replay = journal.Stage == "COMPLETED";
@@ -194,7 +203,7 @@ public static class AiTradingCycleCommand
                     VerifyInput();
                     await VerifyModel();
                     var result = await provider.GetRequiredService<IAiRiskExecutionService>().ExecuteAsync(id, cancellationToken);
-                    if (diversified && result.Status == "FAILED")
+                    if ((diversified || bulk) && result.Status == "FAILED")
                     {
                         unresolved = true;
                         continue;

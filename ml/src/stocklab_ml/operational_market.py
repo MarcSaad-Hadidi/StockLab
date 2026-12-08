@@ -1,7 +1,7 @@
 """Select paper orders from fresh, individually scored common-stock histories."""
 
 from collections import Counter
-from datetime import timedelta, date, datetime, time
+from datetime import UTC, date, datetime, time, timedelta
 import hashlib
 from math import isfinite
 from pathlib import Path
@@ -25,15 +25,18 @@ class MarketDataPending(Exception):
     """A complete feed for the required session has not been published yet."""
 
 
-def regular_session_open(now: datetime, *, minimum_remaining: timedelta = timedelta(0)) -> bool:
-    local = now.astimezone(ZoneInfo("America/New_York"))
-    day = local.date().isoformat()
+def market_close(day: date) -> datetime:
     # NYSE scheduled early closes within the supported operational calendar.
     early = {"2026-11-27", "2026-12-24", "2027-11-26", "2028-07-03", "2028-11-24"}
-    close = time(13) if day in early else time(16)
-    session_close = datetime.combine(local.date(), close, tzinfo=local.tzinfo)
-    return (local.weekday() < 5 and day not in HOLIDAYS and local.time() >= time(9, 30)
-            and local + minimum_remaining < session_close)
+    close = time(13) if day.isoformat() in early else time(16)
+    return datetime.combine(day, close, tzinfo=ZoneInfo("America/New_York"))
+
+
+def regular_session_open(now: datetime, *, minimum_remaining: timedelta = timedelta(0)) -> bool:
+    local = now.astimezone(ZoneInfo("America/New_York"))
+    day = local.date()
+    return (local.weekday() < 5 and day.isoformat() not in HOLIDAYS and local.time() >= time(9, 30)
+            and local + minimum_remaining < market_close(day))
 
 
 def market_histories(bars, payload, *, session: date, history_start: str):
@@ -59,7 +62,7 @@ def market_histories(bars, payload, *, session: date, history_start: str):
 
 
 def select_orders(decisions, held, minimum_confidence: float, *, capitalizations=None,
-                  position_limit: int | None = None) -> list[str]:
+                  position_limit: int | None = None, order_limit: int | None = None) -> list[str]:
     eligible = decisions.loc[decisions.confidence.ge(minimum_confidence)].copy()
     eligible["owned"] = eligible.symbol.isin(held)
     exits = eligible.loc[eligible.signal.eq("SELL") & eligible.owned]
@@ -70,8 +73,8 @@ def select_orders(decisions, held, minimum_confidence: float, *, capitalizations
     if position_limit is not None:
         available = max(0, position_limit - len(held) + len(exits))
         buys = pd.concat([buys.loc[~buys.owned].head(available), buys.loc[buys.owned]], ignore_index=True)
-    order_limit = 10 if position_limit is None else position_limit
-    return pd.concat([exits, buys], ignore_index=True).symbol.head(order_limit).tolist()
+    limit = order_limit if order_limit is not None else position_limit or 10
+    return pd.concat([exits, buys], ignore_index=True).symbol.head(limit).tolist()
 
 
 def _market_hash(path: Path) -> str:
@@ -81,9 +84,29 @@ def _market_hash(path: Path) -> str:
         return hashlib.file_digest(source, "sha256").hexdigest()
 
 
+def _closing_marks(frame, root: Path, session: date, held: set[str]) -> dict:
+    stamp = market_close(session).astimezone(UTC).isoformat()
+    latest = frame.loc[frame.date.eq(pd.Timestamp(session))]
+    marks = {row.symbol: {"price": float(row.close), "as_of_utc": stamp}
+             for row in latest.itertuples(index=False)}
+    missing = held - marks.keys()
+    if missing:
+        earlier = sorted((path for path in root.glob("????-??-??/closing-marks.json")
+                          if path.parent.name < session.isoformat()), reverse=True)
+        if earlier:
+            last = earlier[0]
+            selection = read_json(last.parent / "selection.json", limit=65536)
+            if selection["closing_marks_sha256"] != _market_hash(last):
+                raise ValueError("The previous closing marks were modified.")
+            previous = read_json(last, limit=2 * 1024 * 1024)["marks"]
+            marks.update({symbol: previous[symbol] for symbol in missing & previous.keys()})
+    return {"session": session.isoformat(), "marks": marks}
+
+
 def prepare_market_orders(root: Path, feed: Path, *, active, loaded, history_start: str, today: date,
                           held: set[str], minimum_confidence: float, prefer_large_caps: bool = False,
-                          position_limit: int | None = None) -> dict:
+                          position_limit: int | None = None, order_limit: int | None = None,
+                          use_closing_marks: bool = False) -> dict:
     session = latest_closed_session(today)
     day = session.isoformat()
     directory = root / day
@@ -91,9 +114,12 @@ def prepare_market_orders(root: Path, feed: Path, *, active, loaded, history_sta
     identity = {"model_name": active.model_name, "model_version": active.model_version,
                 "decision_date": day, "history_start": history_start, "minimum_confidence": minimum_confidence,
                 "prefer_large_caps": prefer_large_caps}
-    order_limit = 10 if position_limit is None else position_limit
+    limit = order_limit if order_limit is not None else position_limit or 10
     if position_limit is not None:
         identity["position_limit"] = position_limit
+    if use_closing_marks:
+        identity["order_limit"] = limit
+        identity["use_closing_marks"] = True
     if calendar_date(active.split_date) > session:
         raise ValueError("The model is newer than the decision session.")
     with retraining_lock(root / "operational-market.json"):
@@ -130,7 +156,7 @@ def prepare_market_orders(root: Path, feed: Path, *, active, loaded, history_sta
                 if not coverage["capitalizations"]:
                     raise MarketDataPending
             picked = select_orders(decisions, held, minimum_confidence, capitalizations=capitalizations,
-                                   position_limit=position_limit)
+                                   position_limit=position_limit, order_limit=limit)
             if input_hashes != {p.name: _market_hash(p) for p in inputs}:
                 raise ValueError("The market feed changed while it was being read.")
             partial = root / (".partial-market-" + uuid4().hex)
@@ -138,10 +164,16 @@ def prepare_market_orders(root: Path, feed: Path, *, active, loaded, history_sta
             selection = {"identity": identity, "selected": picked, "coverage": coverage,
                          "source_sha256": input_hashes, "counts": {s: int(decisions.signal.eq(s).sum())
                                                                     for s in ("BUY", "SELL", "HOLD")}}
+            names = ["selection.json", "cleaned.csv"]
+            if use_closing_marks:
+                stamps = partial / "closing-marks.json"
+                save_raw(stamps, _closing_marks(frame, root, session, held))
+                selection["closing_marks_sha256"] = _market_hash(stamps)
+                names.append(stamps.name)
             save_raw(partial / "selection.json", selection)
             if picked:
                 save_processed(partial / "cleaned.csv", frame.loc[frame.symbol.isin(picked)].reset_index(drop=True))
-                pinned = {name: _fingerprint(partial / name) for name in ("selection.json", "cleaned.csv")}
+                pinned = {name: _fingerprint(partial / name) for name in names}
                 save_raw(partial / "manifest.json", {"schema_version": 1, "decision_date": day, "symbols": sorted(picked),
                     "history_start": history_start, "sha256": pinned["cleaned.csv"], "files": pinned})
             _publish_snapshot(partial, directory)
@@ -149,11 +181,17 @@ def prepare_market_orders(root: Path, feed: Path, *, active, loaded, history_sta
 
         selection = read_json(directory / "selection.json", limit=65536)
         picked = selection["selected"]
-        if (selection["identity"] != identity or not isinstance(picked, list) or len(picked) > order_limit
+        if (selection["identity"] != identity or not isinstance(picked, list) or len(picked) > limit
                 or len(set(picked)) != len(picked) or any(re.fullmatch(SYMBOL_PATTERN, s) is None for s in picked)):
             raise ValueError("The frozen market selection does not match the cycle.")
         snapshot = {"decision_date": day, "symbols": picked, "coverage": selection["coverage"], "counts": selection["counts"]}
         if picked:
             snapshot.update(_validated_snapshot(directory, session=session, symbols=tuple(sorted(picked)),
                                                 history_start=history_start, today=today))
+        if use_closing_marks:
+            closing_marks = directory / "closing-marks.json"
+            digest = _market_hash(closing_marks)
+            if digest != selection["closing_marks_sha256"]:
+                raise ValueError("The frozen closing marks do not match the cycle.")
+            snapshot.update(closing_marks_path=closing_marks, closing_marks_sha256=digest)
         return snapshot

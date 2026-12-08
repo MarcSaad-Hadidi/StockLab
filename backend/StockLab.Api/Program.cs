@@ -50,8 +50,10 @@ var applicationArgs = args.Where(argument =>
     argument is not "--initialize-ai-trader" and not "--check-ai-trader" and not "--run-ai-decisions" and not "--execute-ai-decisions" and not "--capture-ai-performance" and not "--run-ai-trader-cycle").ToArray();
 if (runAiTraderCycle) applicationArgs = ["--AiTradingCycle:RiskPolicy=baseline-v1", .. applicationArgs];
 var builder = WebApplication.CreateBuilder(applicationArgs);
+var cyclePolicy = builder.Configuration["AiTradingCycle:RiskPolicy"];
+var bulkCycle = runAiTraderCycle && cyclePolicy == AiTradingCycleJournal.DailyBulkPolicy;
 var diversifiedCycle = runAiTraderCycle
-    && builder.Configuration["AiTradingCycle:RiskPolicy"] == AiTradingCycleJournal.DailyDiversifiedPolicy;
+    && cyclePolicy is AiTradingCycleJournal.DailyDiversifiedPolicy or AiTradingCycleJournal.DailyBulkPolicy;
 // Provider logs can reveal private database errors before the operator's sanitized catch runs.
 if (runAiDecisions || executeAiDecisions || captureAiPerformance || runAiTraderCycle) builder.Logging.ClearProviders();
 
@@ -295,6 +297,12 @@ builder.Services.AddSingleton<IMarketDataProvider>(services => new CachingMarket
     services.GetRequiredService<DeduplicatingMarketDataProvider>(),
     services.GetRequiredKeyedService<Microsoft.Extensions.Caching.Memory.IMemoryCache>("MarketData"),
     services.GetRequiredService<Microsoft.Extensions.Options.IOptions<MarketDataCacheOptions>>()));
+if (bulkCycle && !builder.Configuration.GetValue<bool>("AiTradingCycle:CheckOnly"))
+    builder.Services.AddKeyedSingleton<IMarketDataProvider>(AiClosingMarksProvider.ServiceKey, (services, _) =>
+        new AiClosingMarksProvider(services.GetRequiredService<IMarketDataProvider>(),
+            services.GetRequiredService<TimeProvider>(), builder.Configuration["AiTradingCycle:ClosingMarksPath"]!,
+            builder.Configuration["AiTradingCycle:ClosingMarksSha256"]!,
+            DateOnly.ParseExact(builder.Configuration["AiTradingCycle:DecisionDate"]!, "yyyy-MM-dd", CultureInfo.InvariantCulture)));
 builder.Services.AddOptions<AlphaVantageOptions>().Bind(builder.Configuration.GetSection("AlphaVantage"))
     .Validate(o => o.IsValid(), "Invalid Alpha Vantage budget, timeout or cache TTL.").ValidateOnStart();
 builder.Services.AddSingleton(TimeProvider.System);
