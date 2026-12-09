@@ -2562,6 +2562,66 @@ approved synthetic replacement, explicit initialization, two-process CAS and app
 races, stale evidence, tampering, incompatible artifacts and interrupted audit.
 No live AWS calls, API credits, deployed scheduler or real trades are involved.
 
+## Asynchronous ML jobs on AWS (#50, #52)
+
+The SQS worker uses `stocklab_ml.backtesting.lambda_handler.handle` on Python
+3.12. Its event source mapping enables `ReportBatchItemFailures`. StockLab DEV
+uses `stocklab-ml-jobs` and redirects messages that fail five receives to
+`stocklab-ml-jobs-dlq`. The API and local backend are outside this execution path.
+
+Use an AWS profile with `sqs:SendMessage` on the target queue. Save the message
+below as `job.json` with a fresh UUID, then send it from the repository root.
+Keep the same UUID if retrying an uncertain send.
+
+```json
+{"job_type":"retraining","job_id":"8d494cc3-0c1e-4878-bef6-53ea0468357c"}
+```
+
+```powershell
+$env:AWS_PROFILE = 'stocklab-dev'
+$env:PYTHONPATH = 'ml/src'
+python -m stocklab_ml.aws_jobs --queue-url https://sqs.ca-central-1.amazonaws.com/248557779705/stocklab-ml-jobs job.json
+```
+
+`retraining` submits the existing #77 Fargate task with the job UUID as its
+ECS client token and `startedBy` value. Lambda acknowledges after ECS accepts
+one task. The task honors #77's cadence, persistence, and archive-only candidate
+policy. `retraining_dispatched` in Lambda CloudWatch identifies the task ARN.
+Use the corresponding ECS log stream to check the worker's outcome, including
+`SKIPPED_NOT_DUE` when a periodic or manual run already completed recently.
+
+`backtest` reads one versioned CSV bundle from the configured private S3 bucket.
+Provide the original dataset identity and an explicit cutoff.
+
+```json
+{
+  "job_type": "backtest",
+  "job_id": "73b8d8b9-c8c7-4db8-abe8-a6e21a65101a",
+  "dataset": {
+    "symbol": "AAPL",
+    "start_date": "2025-09-02",
+    "end_date": "2026-11-30",
+    "kind": "cleaned",
+    "dataset_id": "aapl-dev"
+  },
+  "as_of_date": "2026-11-30"
+}
+```
+
+`synthetic_backtest` accepts just `job_type` and `job_id` for smoke tests. Both
+backtest types complete when the immutable S3 bundle is published. Lambda logs
+`backtest_published` with the job ID, SQS message ID, and manifest key. Failed
+records return their message IDs for SQS retry and log `ml_job_failed`.
+
+Configure the Lambda's S3 bucket, region and prefix as in #48. The role needs
+read access to that prefix's `datasets/*`, read/write access to `backtests/*`,
+SQS consume access to the source queue, and CloudWatch logging. Configure
+`STOCKLAB_ML_ECS_CLUSTER_ARN`, `STOCKLAB_ML_ECS_TASK_DEFINITION_ARN`,
+`STOCKLAB_ML_ECS_SUBNET_ID`, `STOCKLAB_ML_ECS_SECURITY_GROUP_ID`, and
+`STOCKLAB_ML_ECS_ASSIGN_PUBLIC_IP` from the existing #77 target. Restrict
+`ecs:RunTask` to that cluster and task definition and `iam:PassRole` to its
+execution and task roles for `ecs-tasks.amazonaws.com`.
+
 ## Dataset and backtest storage / AWS S3 (#48)
 
 Issue #48 extends the existing #76 model storage with `S3DatasetStore`
