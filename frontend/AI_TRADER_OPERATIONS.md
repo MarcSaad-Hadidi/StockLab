@@ -262,8 +262,10 @@ Tests use isolated databases and explicit Mock/controlled quotes, never a broker
 The local operator runner composes the existing #257 decision pipeline, #258
 risk/paper execution and an idempotent valuation capture. Normal HTTP startup
 does not launch it. It never submits an order to a real broker or changes a
-user portfolio. One loop owns its passes sequentially; all invocations for the
-same local portfolio must use the same private state directory.
+user portfolio. One loop owns its passes sequentially; invocations for the active
+local portfolio scope must share its private state directory. Retire that worker
+before commissioning a new model/universe scope, preserve the original journals,
+and require disjoint decision identities as described in local operation.
 
 1. Keep the intended SQL database and its history. Apply reviewed migrations
    explicitly if needed, initialize the system paper portfolio through the
@@ -287,6 +289,12 @@ same local portfolio must use the same private state directory.
    1–10 USD US-equity symbols on the supported exchange calendar. The history
    start must preserve the fitted feature history. Set `trusted_artifacts=true`
    only after verifying ownership and provenance of that fitted joblib.
+   An independently assessed multi-asset paper strategy can explicitly select
+   `risk_profile="daily-multi-asset-v1"`. Market-feed mode also supports
+   `risk_profile="daily-diversified-v1"` for up to 25 positions and orders per
+   session. See the scoped policies and journal rules in
+   [local operation](../ml/docs/local-operation.md). The default profile requires
+   confidence of at least 0.70.
 5. Configure the dedicated `TWELVE_DATA_ML_API_KEY`. Sharing the configured website
    credential is an explicit alternative: set `share_website_quota=true` and add
    `website_secrets_path` with the absolute path of the existing Development
@@ -303,9 +311,9 @@ same local portfolio must use the same private state directory.
    ```
 
 The runner first checks the exact database, migrations, initialized portfolio,
-real provider, active model and effective risk policy. Confidence below 70% or
-short-selling configuration blocks this cycle. It then fetches daily
-split-adjusted inputs using the existing ingestion pipeline. The inclusive end
+real provider, active model and effective risk policy. Orders must meet their
+profile's confidence threshold and short selling is disabled. The runner then
+fetches daily split-adjusted inputs using the existing ingestion pipeline. The inclusive end
 is sent as `T23:59:59`, so the requested closed session is not lost at midnight
 ([Twelve Data's date/time selection contract](https://twelvedata.com/docs)).
 

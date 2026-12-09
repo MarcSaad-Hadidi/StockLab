@@ -20,7 +20,8 @@ public sealed class AiPaperTradingEngine(
     IDbContextFactory<StockLabDbContext> dbContextFactory,
     [FromKeyedServices("Execution")] IMarketDataProvider marketDataProvider,
     IOptions<AiRiskOptions> options,
-    TimeProvider timeProvider) : IAiTradeExecutionService
+    TimeProvider timeProvider,
+    [FromKeyedServices(AiClosingMarksProvider.ServiceKey)] IMarketDataProvider? closingMarks = null) : IAiTradeExecutionService
 {
     private const decimal MaxStoredMoney = 999999999999999.9999m;
 
@@ -49,7 +50,7 @@ public sealed class AiPaperTradingEngine(
             if (decision.Signal == AiTradingSignal.Buy)
                 foreach (var position in before.Positions)
                     if (!prices.ContainsKey(position.Symbol))
-                        prices[position.Symbol] = await PriceAsync(marketDataProvider, position.Symbol, cancellationToken);
+                        prices[position.Symbol] = await PriceAsync(closingMarks ?? marketDataProvider, position.Symbol, cancellationToken);
 
             await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, cancellationToken);
             var portfolio = await db.AiTraderPortfolios.Include(p => p.Positions)

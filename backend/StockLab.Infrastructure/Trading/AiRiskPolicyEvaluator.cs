@@ -39,7 +39,8 @@ internal static class AiRiskPolicyEvaluator
         if (!string.Equals(snapshot.Currency, "USD", StringComparison.OrdinalIgnoreCase))
             return Reject(request, AiRiskRejectionReason.CurrencyMismatch);
         var position = snapshot.Positions.SingleOrDefault(p => string.Equals(p.Symbol, request.Symbol, StringComparison.OrdinalIgnoreCase));
-        if (position is null && snapshot.Positions.Count(p => p.Quantity > 0m) >= policy.MaxOpenPositions)
+        var openSlots = policy.MaxOpenPositions - snapshot.Positions.Count(p => p.Quantity > 0m);
+        if (position is null && openSlots <= 0)
             return Reject(request, AiRiskRejectionReason.MaxPositionsReached);
         checked
         {
@@ -48,7 +49,14 @@ internal static class AiRiskPolicyEvaluator
             var remainingExposure = totalValue * policy.MaxPositionExposurePercent - exposure;
             if (remainingExposure <= 0m) return Reject(request, AiRiskRejectionReason.MaxSymbolExposureReached);
             if (snapshot.CashBalance <= 0m) return Reject(request, AiRiskRejectionReason.InsufficientCash);
-            var maxNotional = Math.Min(snapshot.CashBalance,
+            var cashAvailable = snapshot.CashBalance;
+            if (policy.SplitCashAcrossOpenSlots && openSlots > 0)
+            {
+                // Leave a share for each empty slot when adding to an existing position.
+                var shares = (decimal)openSlots + (position is null ? 0m : 1m);
+                cashAvailable = decimal.Round(cashAvailable / shares, 4, MidpointRounding.ToZero);
+            }
+            var maxNotional = Math.Min(cashAvailable,
                 Math.Min(remainingExposure, totalValue * policy.MaxCashAllocationPerTradePercent));
             var quantity = decimal.Round(maxNotional / request.CurrentPrice, 8, MidpointRounding.ToZero);
             quantity = Math.Min(quantity, MaxStoredQuantity - (position?.Quantity ?? 0m));

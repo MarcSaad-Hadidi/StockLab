@@ -38,17 +38,40 @@ public static class AiTradingCycleCommand
             if (configuration["MarketData:Provider"] != "TwelveData") throw new InvalidOperationException();
             stage = "POLICY";
             var riskPolicy = provider.GetRequiredService<IOptions<AiRiskOptions>>().Value;
-            if (!riskPolicy.IsValid() || riskPolicy.MinimumConfidence < .70m) throw new InvalidOperationException();
+            var riskProfile = configuration["AiTradingCycle:RiskPolicy"];
+            if (riskProfile == "baseline-v1") riskProfile = null;
+            var marketUniverse = configuration.GetValue<bool>("AiTradingCycle:MarketUniverse");
+            var diversified = riskProfile == AiTradingCycleJournal.DailyDiversifiedPolicy;
+            var bulk = riskProfile == AiTradingCycleJournal.DailyBulkPolicy;
+            var matchingPolicy = riskProfile switch {
+                null => riskPolicy.MinimumConfidence >= .70m && !riskPolicy.SplitCashAcrossOpenSlots,
+                AiTradingCycleJournal.DailyMultiAssetPolicy => riskPolicy.MinimumConfidence == .65m
+                    && riskPolicy.MaxPositionExposurePercent == .20m
+                    && riskPolicy.MaxCashAllocationPerTradePercent == .10m && riskPolicy.MaxOpenPositions == 10
+                    && !riskPolicy.SplitCashAcrossOpenSlots,
+                AiTradingCycleJournal.DailyDiversifiedPolicy => marketUniverse && riskPolicy.MinimumConfidence == .65m
+                    && riskPolicy.MaxPositionExposurePercent == .08m && riskPolicy.MaxCashAllocationPerTradePercent == .04m
+                    && riskPolicy.MaxOpenPositions == AiTradingCycleJournal.DiversifiedPositionLimit && riskPolicy.SplitCashAcrossOpenSlots,
+                AiTradingCycleJournal.DailyBulkPolicy => marketUniverse && riskPolicy.MinimumConfidence == .65m
+                    && riskPolicy.MaxPositionExposurePercent == .002m && riskPolicy.MaxCashAllocationPerTradePercent == .001m
+                    && riskPolicy.MaxOpenPositions == AiTradingCycleJournal.BulkPositionLimit && riskPolicy.SplitCashAcrossOpenSlots,
+                _ => false
+            };
+            if (!riskPolicy.IsValid() || !matchingPolicy) throw new InvalidOperationException();
             stage = "PORTFOLIO";
-            await provider.GetRequiredService<IAiTraderPortfolioService>().GetStateAsync(cancellationToken, initializeIfMissing: false);
+            var portfolio = await provider.GetRequiredService<IAiTraderPortfolioService>()
+                .GetStateAsync(cancellationToken, initializeIfMissing: false);
             stage = "MODEL";
             var modelName = configuration["AiTradingCycle:ModelName"];
             var modelVersion = configuration["AiTradingCycle:ModelVersion"];
-            var symbols = provider.GetRequiredService<IOptions<AiDecisionPipelineOptions>>().Value.Symbols;
-            if (symbols is null || symbols.Length is < 1 or > 10 || symbols.Distinct(StringComparer.Ordinal).Count() != symbols.Length
-                || symbols.Any(s => string.IsNullOrWhiteSpace(s) || s != s.ToUpperInvariant() || s.Length > 32))
+            var checkOnly = configuration.GetValue<bool>("AiTradingCycle:CheckOnly");
+            var proposed = provider.GetRequiredService<IOptions<AiDecisionPipelineOptions>>().Value.Symbols;
+            var orderLimit = AiTradingCycleJournal.OrderLimit(riskProfile);
+            if (proposed is null || proposed.Length > orderLimit || proposed.Length == 0 && !(checkOnly && marketUniverse)
+                || proposed.Distinct(StringComparer.Ordinal).Count() != proposed.Length
+                || proposed.Any(s => string.IsNullOrWhiteSpace(s) || s != s.ToUpperInvariant() || s.Length > 32))
                 throw new InvalidOperationException();
-            symbols = symbols.Order(StringComparer.Ordinal).ToArray();
+            var symbols = proposed.Order(StringComparer.Ordinal).ToArray();
             async Task VerifyModel()
             {
                 var models = await provider.GetRequiredService<IAiModelCatalogReadService>().GetAsync(cancellationToken);
@@ -56,9 +79,17 @@ public static class AiTradingCycleCommand
                     throw new InvalidOperationException();
             }
             await VerifyModel();
-            if (configuration.GetValue<bool>("AiTradingCycle:CheckOnly"))
+            if (checkOnly)
             {
-                await output.WriteLineAsync(JsonSerializer.Serialize(new { status = "READY", stage = "PREFLIGHT" }));
+                var ready = new Dictionary<string, object> { ["status"] = "READY", ["stage"] = "PREFLIGHT" };
+                if (marketUniverse)
+                {
+                    ready["held_symbols"] = portfolio.Positions.Where(p => p.Quantity > 0m).Select(p => p.Symbol).Order(StringComparer.Ordinal);
+                    ready["minimum_confidence"] = riskPolicy.MinimumConfidence;
+                    if (diversified || bulk) ready["max_open_positions"] = riskPolicy.MaxOpenPositions;
+                    if (bulk) ready["max_orders"] = orderLimit;
+                }
+                await output.WriteLineAsync(JsonSerializer.Serialize(ready));
                 return 0;
             }
             stage = "INPUTS";
@@ -69,11 +100,13 @@ public static class AiTradingCycleCommand
             var prepared = ParseDate("AiTradingCycle:PreparedUtcDate");
             var dataset = configuration["AiDecisionPipeline:DatasetPath"];
             var hash = configuration["AiTradingCycle:DatasetSha256"];
+            var closingMarksHash = bulk ? configuration["AiTradingCycle:ClosingMarksSha256"] : null;
             var directory = configuration["AiTradingCycle:StateDirectory"];
             if (prepared != today || session >= today || session < today.AddDays(-7)
                 || string.IsNullOrWhiteSpace(dataset) || !Path.IsPathFullyQualified(dataset)
                 || string.IsNullOrWhiteSpace(directory) || !Path.IsPathFullyQualified(directory)
-                || hash is null || !Regex.IsMatch(hash, "\\A[a-f0-9]{64}\\z"))
+                || hash is null || !Regex.IsMatch(hash, "\\A[a-f0-9]{64}\\z")
+                || bulk && (closingMarksHash is null || !Regex.IsMatch(closingMarksHash, "\\A[a-f0-9]{64}\\z")))
                 throw new InvalidOperationException();
             void VerifyInput()
             {
@@ -98,6 +131,7 @@ public static class AiTradingCycleCommand
                     || Path.GetFileName(previousPath) != "session-" + previous.Session.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) + ".json")
                     throw new InvalidOperationException();
                 if (previous.Session >= session || previous.Stage is "COMPLETED" or "ABANDONED") continue;
+                if (previous.RiskPolicy != riskProfile) throw new InvalidOperationException();
                 var previousRows = await db.AiDecisions.AsNoTracking().Where(d => d.DecisionDate == previous.Session
                     && d.ModelName == previous.ModelName && d.ModelVersion == previous.ModelVersion
                     && previous.Symbols.Contains(d.Symbol)).ToArrayAsync(cancellationToken);
@@ -123,14 +157,21 @@ public static class AiTradingCycleCommand
                 var saved = AiTradingCycleJournal.Read(journalPath);
                 if (saved.Database != database || saved.Session != session || saved.ModelName != modelName
                     || saved.ModelVersion != modelVersion || saved.DatasetSha256 != hash || !saved.Symbols.SequenceEqual(symbols)
+                    || saved.RiskPolicy != riskProfile || saved.ClosingMarksSha256 != closingMarksHash
                     || saved.StartedAtUtc > clock.GetUtcNow().UtcDateTime || saved.Stage == "ABANDONED")
                     throw new InvalidOperationException();
                 journal = saved;
             }
             else
             {
-                journal = new(1, database, session, modelName!, modelVersion!, symbols, hash, [],
-                    Guid.NewGuid(), clock.GetUtcNow().UtcDateTime, "INFERENCE");
+                if (await db.AiDecisions.AsNoTracking().AnyAsync(d => d.DecisionDate == session
+                    && d.ModelName == modelName && d.ModelVersion == modelVersion
+                    && symbols.Contains(d.Symbol), cancellationToken))
+                    throw new InvalidOperationException();
+                var schemaVersion = bulk ? 3 : riskProfile is null ? 1 : 2;
+                journal = new(schemaVersion, database, session, modelName!, modelVersion!, symbols, hash, [],
+                    Guid.NewGuid(), clock.GetUtcNow().UtcDateTime, "INFERENCE",
+                    RiskPolicy: riskProfile, ClosingMarksSha256: closingMarksHash);
                 journal.Save(journalPath);
             }
             var replay = journal.Stage == "COMPLETED";
@@ -144,7 +185,9 @@ public static class AiTradingCycleCommand
                     || d.ModelName != modelName || d.ModelVersion != modelVersion)
                     || !decisions.Select(d => d.Symbol).Order(StringComparer.Ordinal).SequenceEqual(symbols))
                     throw new InvalidOperationException();
-                journal = journal with { DecisionIds = decisions.Select(d => d.Id).ToArray(), Stage = "EXECUTION", FailureCode = null };
+                var bySymbol = decisions.ToDictionary(d => d.Symbol, StringComparer.Ordinal);
+                var orderedIds = marketUniverse ? proposed.Select(symbol => bySymbol[symbol].Id) : decisions.Select(d => d.Id);
+                journal = journal with { DecisionIds = orderedIds.ToArray(), Stage = "EXECUTION", FailureCode = null };
                 journal.Save(journalPath);
             }
             var rows = await db.AiDecisions.AsNoTracking().Where(d => journal.DecisionIds.Contains(d.Id)).ToArrayAsync(cancellationToken);
@@ -154,13 +197,20 @@ public static class AiTradingCycleCommand
             if (!replay)
             {
                 stage = "EXECUTION";
+                var unresolved = false;
                 foreach (var id in journal.DecisionIds)
                 {
                     VerifyInput();
                     await VerifyModel();
                     var result = await provider.GetRequiredService<IAiRiskExecutionService>().ExecuteAsync(id, cancellationToken);
+                    if ((diversified || bulk) && result.Status == "FAILED")
+                    {
+                        unresolved = true;
+                        continue;
+                    }
                     if (result.Status is not ("EXECUTED" or "REJECTED" or "HOLD")) throw new InvalidOperationException();
                 }
+                if (unresolved) throw new InvalidOperationException();
                 stage = "PERFORMANCE";
                 journal = journal with { Stage = stage, FailureCode = null };
                 journal.Save(journalPath);
