@@ -13,7 +13,7 @@
 body.dashboard-body { margin: 0; background: var(--sl-dark-page, #f6f8fc); }
 button, input { font: inherit; }
 button { cursor: pointer; }
-button:focus-visible, input:focus-visible { outline: 3px solid rgba(47, 123, 240, .25); outline-offset: 2px; }
+button:focus-visible, input:focus-visible, .primary-button:focus-visible { outline: 3px solid rgba(47, 123, 240, .25); outline-offset: 2px; }
 
 .dashboard-page {
   --ink: var(--sl-dark-text, #14213d);
@@ -58,7 +58,7 @@ h1 { color: var(--sl-dark-text, #172541); font-family: Manrope, sans-serif; font
 h1 span { color: var(--sl-dark-red, #e4a857); font-size: .75em; margin-left: 2px; }
 .welcome-copy { color: var(--sl-dark-muted, #8d99ac); font-size: 12px; margin: 7px 0 0; }
 .welcome-row { animation: dashboard-rise .55s .05s cubic-bezier(.22, 1, .36, 1) both; }
-.primary-button { align-items: center; background: var(--blue); border: 0; border-radius: 7px; box-shadow: 0 8px 18px rgba(47,123,240,.15); color: #fff; display: inline-flex; font-size: 11px; font-weight: 700; gap: 8px; padding: 11px 15px; transition: background .18s ease, transform .18s ease; }
+.primary-button { align-items: center; background: var(--blue); border: 0; border-radius: 7px; box-shadow: 0 8px 18px rgba(47,123,240,.15); color: #fff; display: inline-flex; font-size: 11px; font-weight: 700; gap: 8px; padding: 11px 15px; text-decoration: none; transition: background .18s ease, transform .18s ease; }
 .primary-button:hover { background: #1f6be0; transform: translateY(-1px); }
 .primary-button span { font-size: 17px; font-weight: 400; line-height: 10px; }
 

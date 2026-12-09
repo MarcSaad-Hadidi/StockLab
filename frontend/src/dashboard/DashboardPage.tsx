@@ -296,7 +296,14 @@ export function DashboardPage() {
         <TopBar onMenuOpen={() => setSidebarOpen(true)} title={t('common.navigation.dashboard')} />
 
         <div className="dashboard-content">
-          <section className="welcome-row"><div><p className="eyebrow">{new Intl.DateTimeFormat(i18n.language, { dateStyle: 'full' }).format(new Date())}</p><h1>{greeting} <span>👋</span></h1><p className="welcome-copy">{t('dashboard.welcome')}</p></div><button className="primary-button" disabled title={t('businessData.unavailable')} type="button"><span>+</span> {t('common.addInvestment')}</button></section>
+          <section className="welcome-row">
+            <div>
+              <p className="eyebrow">{new Intl.DateTimeFormat(i18n.language, { dateStyle: 'full' }).format(new Date())}</p>
+              <h1>{greeting} <span>👋</span></h1>
+              <p className="welcome-copy">{t('dashboard.welcome')}</p>
+            </div>
+            <a className="primary-button" href={routeFor('market')}><span aria-hidden="true">+</span> {t('common.addInvestment')}</a>
+          </section>
 
           <MarketDataSources items={portfolio?.positions.map(position => position.provenance) ?? []} />
           <PortfolioCurrencyNotice />
