@@ -1,4 +1,5 @@
 import { StockLogo } from '../market/StockLogo'
+import { alertShortcutRoute } from '../alerts/alertShortcuts'
 import { CurrencyText } from '../components/CurrencyText'
 import { routeFor } from '../navigation/routes'
 import { Sidebar } from '../components/layout/Sidebar'
@@ -69,6 +70,8 @@ function StockMark({ item }: { item: WatchlistItem }) { return <StockLogo symbol
 
 function WatchlistRow({ item, removing, onDetails, onRemove }: { item: WatchlistItem; removing: boolean; onDetails: (item: WatchlistItem) => void; onRemove: (item: WatchlistItem) => void }) {
   const { t } = useTranslation()
+  const alertHref = !item.currency || item.currency === 'USD' ? alertShortcutRoute(item.symbol, item.exchange) : null
+  const alertLabel = `${t('alerts.createAlert')} — ${item.symbol}`
   return (
     <article className="watchlist-row">
       <div className="watchlist-symbol">
@@ -88,7 +91,8 @@ function WatchlistRow({ item, removing, onDetails, onRemove }: { item: Watchlist
       <div className="watchlist-trend"><span className="cell-label">{t('watchlist.chart7d')}</span><span title={t('businessData.unavailable')}>—</span></div>
       <div className="watchlist-actions">
         <button aria-label={`${t('watchlist.stockDetails')} — ${item.symbol}`} className="details-button" onClick={() => onDetails(item)} type="button"><Icon name="external-link" size={14} /></button>
-        <button aria-label={`${t('alerts.createAlert')} — ${item.symbol}`} className="alert-button" disabled title={t('businessData.unavailable')} type="button"><Icon name="bell" size={14} /></button>
+        {alertHref ? <a aria-label={alertLabel} className="alert-button" href={alertHref} title={alertLabel}><Icon name="bell" size={14} /></a>
+          : <button aria-label={alertLabel} className="alert-button" disabled title={t('alerts.shortcutUnsupported')} type="button"><Icon name="bell" size={14} /></button>}
         <button aria-label={t('watchlist.removeFromWatchlist', { symbol: item.symbol })} className="remove-button" disabled={removing} onClick={() => onRemove(item)} type="button"><Icon name="x" size={15} /></button>
       </div>
       {item.provenance && <MarketDataProvenance {...item.provenance} />}
