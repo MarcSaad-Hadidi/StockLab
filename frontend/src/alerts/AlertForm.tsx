@@ -2,29 +2,36 @@ import { useCallback, useState, type FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import { marketDataApi } from '../api/marketDataClient'
 import { MarketRequestStatus } from '../market/MarketRequestStatus'
+import { parseMarketSearch } from '../market/marketData'
 import { useMarketRequest } from '../market/useMarketRequest'
+import { matchAlertShortcut } from './alertShortcuts'
 import { parseAlertTarget, type AlertCondition, type AlertTerms, type PriceAlert } from './alertsData'
 
 type Props = {
   editing: PriceAlert | null
+  initialSymbol?: string
   disabled: boolean
   saving: boolean
   onCancel: () => void
   onSave: (terms: AlertTerms & { symbol: string }) => Promise<boolean>
 }
 
-export function AlertForm({ editing, disabled, saving, onCancel, onSave }: Props) {
+export function AlertForm({ editing, initialSymbol = '', disabled, saving, onCancel, onSave }: Props) {
   const { t } = useTranslation()
-  const [search, setSearch] = useState('')
-  const [symbol, setSymbol] = useState(editing?.symbol ?? '')
+  const [search, setSearch] = useState(initialSymbol)
+  const [shortcut, setShortcut] = useState(initialSymbol)
+  const [selectedSymbol, setSelectedSymbol] = useState(editing?.symbol ?? '')
   const [condition, setCondition] = useState<AlertCondition>(editing?.condition ?? 'above')
   const [target, setTarget] = useState(editing?.targetPrice ?? '')
   const [submitted, setSubmitted] = useState(false)
-  const query = search.trim()
+  const query = shortcut ? parseMarketSearch(shortcut).lookup : search.trim()
   const loadSearch = useCallback((signal: AbortSignal) => marketDataApi.search(query, signal, true), [query])
-  const results = useMarketRequest(query, loadSearch, !editing && query.length > 0 && !symbol, 450)
+  const results = useMarketRequest(query, loadSearch, !editing && query.length > 0 && !selectedSymbol, shortcut ? 0 : 450)
   // The alerts service stores USD thresholds and skips quotes in another currency.
-  const assets = results.data?.filter(asset => asset.currency === 'USD' && asset.symbol.length <= 32) ?? []
+  const assets = results.data?.filter(asset => asset.currency === 'USD' && asset.symbol.length <= 32
+    && (asset.instrumentType == null || asset.instrumentType === 'Common Stock')) ?? []
+  const suggestedSymbol = shortcut && matchAlertShortcut(shortcut, assets)
+  const symbol = selectedSymbol || suggestedSymbol
   const targetPrice = parseAlertTarget(target)
   const symbolError = submitted && !symbol
   const targetError = submitted && !targetPrice
@@ -37,7 +44,8 @@ export function AlertForm({ editing, disabled, saving, onCancel, onSave }: Props
     if (await onSave({ symbol, condition, targetPrice }) && !editing) {
       setSubmitted(false)
       setSearch('')
-      setSymbol('')
+      setShortcut('')
+      setSelectedSymbol('')
       setTarget('')
       setCondition('above')
     }
@@ -51,13 +59,15 @@ export function AlertForm({ editing, disabled, saving, onCancel, onSave }: Props
           <label htmlFor="alert-market-search">{t('common.searchStocks')}</label>
           <p id="alert-search-description">{t('alerts.searchUsdHint')}</p>
           <input id="alert-market-search" type="search" aria-describedby={symbolError ? 'alert-search-description alert-symbol-error' : 'alert-search-description'}
-            aria-invalid={symbolError} maxLength={80} placeholder={t('common.searchStocks')} value={search}
-            onChange={event => { setSearch(event.target.value); setSymbol('') }} />
+            aria-invalid={symbolError} maxLength={80} placeholder={t('common.searchStocks')} value={suggestedSymbol || search}
+            onChange={event => { setSearch(event.target.value); setShortcut(''); setSelectedSymbol('') }} />
           <MarketRequestStatus {...results} />
-          {results.data && assets.length === 0 && <p>{t('alerts.noUsdStocks')}</p>}
-          {assets.length > 0 && <ul className="alert-search-results">
+          {shortcut && results.data && !symbol && <p role="status">{t('alerts.shortcutUnavailable', { symbol: shortcut })}</p>}
+          {!shortcut && results.data && assets.length === 0 && <p>{t('alerts.noUsdStocks')}</p>}
+          {!symbol && assets.length > 0 && <ul className="alert-search-results">
             {assets.map(asset => <li key={asset.symbol}><button className="outline-button" type="button" onClick={() => {
-              setSymbol(asset.symbol)
+              setShortcut('')
+              setSelectedSymbol(asset.symbol)
               setSearch(asset.symbol)
             }}>{asset.symbol} — {asset.companyName}</button></li>)}
           </ul>}

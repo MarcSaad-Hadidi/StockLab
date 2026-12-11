@@ -197,6 +197,8 @@
   background: var(--sl-dark-surface, #fff);
 }
 
+a.stock-outline-button { text-decoration: none; }
+
 .stock-outline-button:hover,
 .stock-outline-button-active {
   border-color: #6674f5;
