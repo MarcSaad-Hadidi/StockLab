@@ -91,7 +91,9 @@ def handle(event, _context):
                 trades, manifest = _run_backtest(job)
                 LOGGER.info("backtest_published job_id=%s message_id=%s executed_trades=%s manifest_key=%s",
                             job_id, message_id, trades, manifest)
-        except Exception:
-            LOGGER.exception("ml_job_failed job_id=%s message_id=%s", job_id, message_id)
+        except Exception as error:
+            # Provider exceptions can contain private response bodies. Keep correlation IDs only.
+            LOGGER.error("ml_job_failed job_id=%s message_id=%s error_type=%s",
+                         job_id, message_id, type(error).__name__)
             failures.append({"itemIdentifier": message_id})
     return {"batchItemFailures": failures}

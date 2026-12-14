@@ -1,0 +1,6 @@
+**
+!requirements.txt
+!src/
+!src/stocklab_ml/
+!src/stocklab_ml/**/
+!src/stocklab_ml/**/*.py

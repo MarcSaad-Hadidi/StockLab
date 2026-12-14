@@ -12,6 +12,19 @@ from stocklab_ml.data.s3_storage import S3DatasetStore
 from test_s3_file_storage import FakeS3
 
 
+def test_worker_correlates_failure_without_logging_exception_payload(monkeypatch, caplog):
+    def fail(_job_id):
+        raise RuntimeError("private provider response")
+
+    monkeypatch.setattr(lambda_handler, "_dispatch_retraining", fail)
+    job_id = str(uuid4())
+    record = {"messageId": "retry", "body": json.dumps({"job_type": "retraining", "job_id": job_id})}
+    assert lambda_handler.handle({"Records": [record]}, None) == {"batchItemFailures": [{"itemIdentifier": "retry"}]}
+    assert job_id in caplog.text and "message_id=retry" in caplog.text
+    assert "RuntimeError" in caplog.text
+    assert "private provider response" not in caplog.text
+
+
 def test_sqs_job_publishes_one_backtest_bundle_across_redeliveries(tmp_path, monkeypatch, caplog):
     config = S3ArtifactConfig("stocklab-dev", "ca-central-1", "ml", trusted_private_source=True)
     fake = FakeS3()
