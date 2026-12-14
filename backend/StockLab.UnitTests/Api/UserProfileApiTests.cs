@@ -166,6 +166,7 @@ public sealed class UserProfileApiTests
         Assert.Equal("\"AAAAAAAAAAE=\"", language.Headers.ETag?.ToString());
         using var body = JsonDocument.Parse(await language.Content.ReadAsStringAsync());
         Assert.Equal("fr", body.RootElement.GetProperty("preferredLanguage").GetString());
+        Assert.Equal("active", body.RootElement.GetProperty("accountStatus").GetString());
     }
 
     [Theory]
@@ -368,8 +369,10 @@ public sealed class UserProfileApiTests
         Assert.Equal(accountB.Id, bodyB.RootElement.GetProperty("id").GetGuid());
         Assert.Equal("User B", bodyB.RootElement.GetProperty("displayName").GetString());
         Assert.Equal("b@example.com", bodyB.RootElement.GetProperty("email").GetString());
+        Assert.Equal("active", bodyA.RootElement.GetProperty("accountStatus").GetString());
+        Assert.Equal("active", bodyB.RootElement.GetProperty("accountStatus").GetString());
         Assert.Equal(
-            new[] { "id", "displayName", "email", "createdAtUtc", "updatedAtUtc", "preferredLanguage" },
+            new[] { "id", "displayName", "email", "createdAtUtc", "updatedAtUtc", "preferredLanguage", "accountStatus" },
             bodyA.RootElement.EnumerateObject().Select(property => property.Name).ToArray());
         Assert.DoesNotContain("password", responseTextA, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("hash", responseTextA, StringComparison.OrdinalIgnoreCase);
@@ -492,8 +495,9 @@ public sealed class UserProfileApiTests
             Assert.Equal(updateTime.UtcDateTime, body.RootElement.GetProperty("updatedAtUtc").GetDateTime());
             Assert.EndsWith("Z", body.RootElement.GetProperty("createdAtUtc").GetString());
             Assert.EndsWith("Z", body.RootElement.GetProperty("updatedAtUtc").GetString());
+            Assert.Equal("active", body.RootElement.GetProperty("accountStatus").GetString());
             Assert.Equal(
-                new[] { "id", "displayName", "email", "createdAtUtc", "updatedAtUtc", "preferredLanguage" },
+                new[] { "id", "displayName", "email", "createdAtUtc", "updatedAtUtc", "preferredLanguage", "accountStatus" },
                 body.RootElement.EnumerateObject().Select(property => property.Name).ToArray());
             Assert.DoesNotContain("password", responseText, StringComparison.OrdinalIgnoreCase);
             Assert.DoesNotContain("hash", responseText, StringComparison.OrdinalIgnoreCase);
@@ -606,7 +610,7 @@ public sealed class UserProfileApiTests
 
         var responseSchema = ResolveResponseSchema(document.RootElement, getOperation, "200");
         Assert.Equal(
-            new[] { "id", "displayName", "email", "createdAtUtc", "updatedAtUtc", "preferredLanguage" },
+            new[] { "id", "displayName", "email", "createdAtUtc", "updatedAtUtc", "preferredLanguage", "accountStatus" },
             responseSchema.GetProperty("properties").EnumerateObject().Select(property => property.Name).ToArray());
         var requestSchemaReference = putOperation.GetProperty("requestBody").GetProperty("content")
             .GetProperty("application/json").GetProperty("schema").GetProperty("$ref").GetString()!;

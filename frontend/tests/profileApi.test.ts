@@ -89,6 +89,13 @@ test('missing authentication never sends a profile request', async () => {
   assert.equal(calls, 0)
 })
 
+test('only a supported account status from the profile response is exposed to the UI', async () => {
+  for (const accountStatus of ['active', undefined, null, 'suspended', true, 'Active']) {
+    const api = createProfileApi('', async () => json({ ...profile, accountStatus }), authorization)
+    assert.deepEqual(await api.getProfile(), accountStatus === 'active' ? { ...profile, accountStatus } : profile)
+  }
+})
+
 test('profile conflicts and field validations are preserved without unsafe server messages', async () => {
   for (const [status, error] of [[409, 'email_already_registered'], [409, 'profile_update_conflict'], [400, 'validation_error'], [401, 'unauthorized'], [404, 'profile_not_found']] as const) {
     const api = createProfileApi('', async () => json({ error, message: 'private database details', errors: { Email: ['Invalid email'] } }, status), authorization)

@@ -6,4 +6,5 @@ public sealed record UserProfileResponse(
     string Email,
     DateTime CreatedAtUtc,
     DateTime UpdatedAtUtc,
-    string PreferredLanguage);
+    string PreferredLanguage,
+    string? AccountStatus = null);

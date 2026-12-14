@@ -957,6 +957,8 @@
     "accountCreated": "Compte créé le",
     "initialCapital": "Capital initial",
     "accountStatus": "Statut du compte",
+    "accountStatusLoading": "Chargement…",
+    "accountStatusUnavailable": "Indisponible",
     "active": "Actif",
     "inactive": "Inactif",
     "editProfile": "Modifier le profil",

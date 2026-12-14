@@ -9,6 +9,7 @@ export type UserProfile = {
   createdAtUtc: string
   updatedAtUtc: string
   preferredLanguage: Language
+  accountStatus?: 'active'
 }
 export type UpdateProfileRequest = Pick<UserProfile, 'displayName' | 'email'>
 export type ProfileErrorCode = 'unauthorized' | 'profile_not_found' | 'validation_error'
@@ -30,7 +31,7 @@ export class ProfileApiError extends Error {
 const record = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null
 const text = (value: unknown): value is string => typeof value === 'string' && value.trim().length > 0
 const utcDate = (value: unknown) => text(value) && /(?:Z|[+-]\d{2}:\d{2})$/i.test(value) && Number.isFinite(Date.parse(value))
-function isProfile(value: unknown): value is UserProfile {
+function isProfile(value: unknown): value is Omit<UserProfile, 'accountStatus'> & { accountStatus?: unknown } {
   return record(value) && text(value.id) && /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(value.id)
     && text(value.displayName) && text(value.email) && utcDate(value.createdAtUtc) && utcDate(value.updatedAtUtc)
     && isSupportedLanguage(value.preferredLanguage)
@@ -78,7 +79,9 @@ export function createProfileApi(baseUrl: string, fetcher: typeof fetch = fetch,
     }
     if (!isProfile(result)) throw new ProfileApiError(502, 'invalid_response')
     if (languageUpdate && result.preferredLanguage !== payload.preferredLanguage) throw new ProfileApiError(502, 'invalid_response')
-    return { profile: result, version: response.headers.get('ETag') }
+    const { accountStatus, ...details } = result
+    const profile: UserProfile = accountStatus === 'active' ? { ...details, accountStatus } : details
+    return { profile, version: response.headers.get('ETag') }
   }
   return {
     getProfile: async (signal?: AbortSignal) => (await request(undefined, signal)).profile,
