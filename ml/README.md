@@ -2564,6 +2564,9 @@ No live AWS calls, API credits, deployed scheduler or real trades are involved.
 
 ## Asynchronous ML jobs on AWS (#50, #52)
 
+For a new environment, follow the [CloudFormation and Lambda image guide](aws/README.md).
+Use the stack's queue URL in place of the DEV example below. The mapping starts disabled.
+
 The SQS worker uses `stocklab_ml.backtesting.lambda_handler.handle` on Python
 3.12. Its event source mapping enables `ReportBatchItemFailures`. StockLab DEV
 uses `stocklab-ml-jobs` and redirects messages that fail five receives to

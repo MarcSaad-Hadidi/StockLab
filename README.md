@@ -65,9 +65,9 @@ Les interfaces disposent de traductions française et anglaise et de mises en pa
 | Tests et automatisation | Node test runner / jsdom, xUnit, pytest, GitHub Actions | Suites frontend, backend, SQL Server et ML séparées |
 | Stockage des modèles | Fichiers locaux, adaptateur AWS S3 privé | Implémenté ; ressources et autorisations AWS externes requises |
 | Réentraînement planifié | CLI/scheduler Python ; modèle AWS EventBridge Scheduler → ECS Fargate + EFS | Exécution locale implémentée ; modèle cloud fourni, déploiement distinct |
-| Messagerie et autres traitements cloud | Azure Service Bus, AWS SQS / Lambda | Intégrations applicatives encore prévues |
+| Messagerie et traitements cloud | Azure Service Bus, AWS SQS / Lambda | Événements métier [#44](https://github.com/MarcSaad-Hadidi/StockLab/issues/44) et [tâches ML asynchrones](ml/aws/README.md) |
 
-Les versions exactes sont définies dans les manifests et fichiers de verrouillage. Le stockage S3 des modèles ne signifie pas que tous les usages S3 du projet, les files de messages ou les traitements Lambda sont intégrés.
+Les versions exactes sont définies dans les manifests et fichiers de verrouillage.
 
 ## Architecture
 
@@ -415,23 +415,14 @@ Le réentraînement publie de nouvelles versions `Archived`. La promotion compar
 
 ### Configuration cloud
 
-La persistance SQL et l’adaptateur S3 des modèles sont implémentés. Leur déploiement, leurs connexions et leurs droits d’accès restent propres à l’environnement. Le modèle de réentraînement dans `ml/aws/` prépare EventBridge Scheduler, ECS Fargate et un volume EFS partagé ; il n’atteste pas d’un déploiement AWS et son planning est désactivé par défaut. Les intégrations applicatives Azure Service Bus, AWS SQS et Lambda restent à développer. Aucun secret cloud ni chaîne de connexion ne doit être placé dans ce dépôt.
+La persistance SQL et le stockage S3 sont configurés par environnement. Les [tâches ML](ml/README.md#asynchronous-ml-jobs-on-aws-50-52) passent par SQS et Lambda. Le worker publie les résultats des backtests dans S3 ou lance une tâche de réentraînement sur ECS Fargate. EventBridge Scheduler peut aussi lancer cette tâche sur le volume EFS partagé. Les modèles CloudFormation désactivent par défaut le déclenchement SQS et la planification. Aucun secret cloud ni chaîne de connexion ne doit être placé dans ce dépôt.
 
-### Configuration AWS IAM prévue
+### Configuration AWS IAM
 
-Les noms ci-dessous sont des exemples de ressources à provisionner et à valider avant un déploiement AWS. Cette section ne crée aucun rôle ni aucune politique et ne confirme pas leur existence dans un compte AWS. Les prérequis et permissions du worker ECS sont détaillés dans [la documentation ML](ml/README.md#aws-execution-and-persistent-prerequisites-not-deployed).
+Le [guide de déploiement AWS](ml/aws/README.md) décrit la création d’une nouvelle file, de sa file d’échec et du worker Lambda. La pile crée le rôle Lambda et une politique d’envoi à associer aux producteurs autorisés. Elle réutilise les rôles ECS décrits dans [la documentation ML](ml/README.md#aws-execution-and-persistent-prerequisites-not-deployed).
 
-Rôles IAM proposés :
-
-- `StockLabLambdaExecutionRole` : exécution des futures fonctions Lambda et journalisation CloudWatch.
-- `StockLabMLTaskRole` : accès S3 limité aux artefacts ML et accès EFS nécessaires aux traitements sur ECS Fargate.
-- `StockLabMLTaskExecutionRole` : récupération des images de conteneurs, publication des logs et lecture du secret ML autorisé.
-
-Politiques IAM proposées :
-
-- `StockLabMLS3AccessPolicy` : lecture et écriture des objets uniquement dans le préfixe approuvé `<prefix>/models/*`.
-- `StockLabSQSSendPolicy` : envoi de messages vers la future queue StockLab.
-- `StockLabSQSConsumePolicy` : réception et suppression de messages dans cette queue.
+- Le rôle Lambda lit les données et les backtests, écrit uniquement de nouveaux résultats et peut lancer la révision approuvée de la tâche ECS.
+- Le rôle de tâche ECS accède aux artefacts ML et à EFS. Son rôle d’exécution récupère l’image, publie les journaux et lit le secret ML autorisé.
 
 Exigences de sécurité à appliquer et à vérifier lors du provisionnement :
 
@@ -440,7 +431,7 @@ Exigences de sécurité à appliquer et à vérifier lors du provisionnement :
 - Activer et vérifier l'authentification MFA du compte root.
 - Ne jamais stocker de clé AWS dans le dépôt GitHub ; utiliser une configuration sécurisée.
 
-Aucune configuration IAM réelle ni activation MFA n'est attestée par ce dépôt. Le déploiement AWS reste à effectuer et à valider séparément.
+Vérifier les autorisations et la configuration MFA dans chaque compte avant le déploiement.
 
 ## Commandes utiles
 
@@ -507,7 +498,7 @@ Ne poussez pas directement vers main ou develop. Gardez les changements liés à
 
 - Compléter les tests dédiés watchlist/alertes (#89).
 - Déployer les commandes d’inférence (#257) et de risque/exécution simulée (#258), puis compléter la synchronisation des données et exports, la planification périodique et les captures de performance (#259). Un bot autonome opérationnel reste à déployer.
-- Intégrer les événements de domaine/Azure Service Bus et les tâches AWS SQS/Lambda. Le stockage S3 des modèles est déjà disponible ; les autres usages cloud et leur exploitation doivent être traités séparément.
+- Valider la livraison des événements Azure Service Bus et la reprise des tâches AWS SQS/Lambda dans chaque environnement.
 - Lever, si nécessaire, le plafond de vingt cotations de la page Portfolio. Au-delà, ses agrégats de marché restent indisponibles ; les positions et les montants comptables restent consultables.
 - Configurer et valider le client OAuth Google et le serveur SMTP pour exploiter les parcours de connexion Google et de récupération livrés. Les tests isolés ne remplacent pas une vérification avec ces services réels.
 

@@ -1,0 +1,40 @@
+name: AWS ML jobs
+
+on:
+  pull_request:
+    branches: [develop, main]
+    paths:
+      - .github/workflows/aws-ml-jobs.yml
+      - ml/aws/lambda.Dockerfile*
+      - ml/aws/ml-jobs.template.json
+      - ml/src/**
+      - ml/requirements.txt
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: CloudFormation and Lambda image
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Validate CloudFormation for the DEV region
+        run: |
+          python -m pip install cfn-lint==1.63.0
+          cfn-lint -r ca-central-1 -t ml/aws/ml-jobs.template.json
+      - name: Build Linux x86_64 image
+        run: docker buildx build --platform linux/amd64 --provenance=false --load -t stocklab-jobs:test -f ml/aws/lambda.Dockerfile ml
+      - name: Import handler and verify partial failures without AWS
+        run: |
+          docker run --rm -i --read-only --tmpfs /tmp --network none --entrypoint python stocklab-jobs:test - <<'PY'
+          from stocklab_ml.backtesting.lambda_handler import handle
+
+          record = {"messageId": "invalid", "body": "{}"}
+          assert handle({"Records": [record]}, None) == {"batchItemFailures": [{"itemIdentifier": "invalid"}]}
+          PY
