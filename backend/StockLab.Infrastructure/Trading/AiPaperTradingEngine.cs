@@ -12,6 +12,8 @@ using StockLab.Application.DTOs.MarketData;
 using StockLab.Application.Exceptions;
 using StockLab.Application.Interfaces;
 using StockLab.Domain.Entities;
+using StockLab.Domain.Events;
+using StockLab.Infrastructure.Events;
 using StockLab.Infrastructure.Persistence;
 
 namespace StockLab.Infrastructure.Trading;
@@ -143,6 +145,9 @@ public sealed class AiPaperTradingEngine(
                 PositionQuantityAfter = holding?.Quantity ?? 0m, AverageCostAfter = holding?.AverageCost
             };
             db.AiTrades.Add(trade);
+            db.DomainEventOutbox.Add(OutboxMessage.Create(trade.Id, now, new AiTradeExecuted(
+                trade.Id, trade.OrderId, portfolio.Id, request.DecisionId, trade.Symbol, trade.Side,
+                trade.Quantity, trade.ExecutionPrice, trade.TotalAmount, portfolio.Currency)));
             await db.SaveChangesAsync(cancellationToken);
             await transaction.CommitAsync(cancellationToken);
             return Result(trade, decision, false);

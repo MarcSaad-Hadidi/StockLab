@@ -7,6 +7,8 @@ using StockLab.Application.Interfaces;
 using StockLab.Application.Trading;
 using StockLab.Domain.Entities;
 using StockLab.Infrastructure.Persistence;
+using StockLab.Domain.Events;
+using StockLab.Infrastructure.Events;
 
 namespace StockLab.Infrastructure.Alerts;
 
@@ -135,6 +137,7 @@ public sealed class PriceAlertMonitoringService(
                 }
 
                 // A state change or edit since the read invalidates this evaluation, even if the alert is active again.
+                await using var transaction = await dbContext.Database.BeginTransactionAsync(cancellationToken);
                 var written = await dbContext.PriceAlerts
                     .Where(current => current.Id == alert.Id && current.Status == "Active" && current.Version == alert.Version)
                     .ExecuteUpdateAsync(setters => setters
@@ -144,9 +147,22 @@ public sealed class PriceAlertMonitoringService(
                         .SetProperty(current => current.QuoteSource, quoteSource)
                         .SetProperty(current => current.QuoteObservedAtUtc, quoteObservedAtUtc)
                         .SetProperty(current => current.UpdatedAtUtc, triggeredAtUtc), cancellationToken);
-                if (written == 1)
-                    matches.Add(new PriceAlertMatch(alert.Id, alert.UserId, alert.Symbol, alert.Currency,
-                        alert.Condition, alert.TargetPrice, quote.Price, quoteObservedAtUtc));
+                if (written != 1) continue;
+
+                var entry = dbContext.DomainEventOutbox.Add(OutboxMessage.Create(Guid.NewGuid(), triggeredAtUtc,
+                    new PriceAlertTriggered(alert.Id, alert.UserId, alert.Symbol, alert.Currency,
+                        alert.Condition, alert.TargetPrice, triggerPrice, quoteObservedAtUtc)));
+                try
+                {
+                    await dbContext.SaveChangesAsync(cancellationToken);
+                    await transaction.CommitAsync(cancellationToken);
+                }
+                finally
+                {
+                    entry.State = EntityState.Detached;
+                }
+                matches.Add(new PriceAlertMatch(alert.Id, alert.UserId, alert.Symbol, alert.Currency,
+                    alert.Condition, alert.TargetPrice, quote.Price, quoteObservedAtUtc));
             }
 
             if (currencyMismatchCount > 0)

@@ -70,6 +70,15 @@ public sealed class PaperTradingEngineTests
 
         Assert.Equal(expectedAmount, result.TotalAmount);
         Assert.Equal(expectedAmount, stored.TotalAmount);
+        var message = await fixture.Context.DomainEventOutbox.SingleAsync();
+        Assert.Equal(stored.Id, message.EventId);
+        Assert.Equal("TradeExecuted", message.EventType);
+        using var envelope = System.Text.Json.JsonDocument.Parse(message.Body);
+        var root = envelope.RootElement;
+        Assert.Equal(1, root.GetProperty("schemaVersion").GetInt32());
+        Assert.Equal(stored.Id, root.GetProperty("eventId").GetGuid());
+        Assert.Equal(DateTimeKind.Utc, root.GetProperty("occurredAtUtc").GetDateTime().Kind);
+        Assert.Equal(expectedAmount, root.GetProperty("data").GetProperty("totalAmount").GetDecimal());
         Assert.Equal(expectedAmount, replay.TotalAmount);
         Assert.Equal(expectedBalance, result.CashBalance);
         Assert.Equal(expectedBalance, replay.CashBalance);
@@ -85,6 +94,7 @@ public sealed class PaperTradingEngineTests
             fixture.UserId, fixture.PortfolioId,
             CreateOrder(Guid.NewGuid(), "BUY", "AAPL:NASDAQ", 0.00000051m, 200m)));
         Assert.Equal(PaperTradingFailure.InsufficientCash, error.Category);
+        Assert.False(await fixture.Context.DomainEventOutbox.AnyAsync());
         Assert.Empty(await fixture.Context.Transactions.AsNoTracking().ToListAsync());
         Assert.Empty(await fixture.Context.Holdings.AsNoTracking().ToListAsync());
         Assert.Equal(0.0001m, await fixture.Context.Portfolios.AsNoTracking().Select(row => row.CashBalance).SingleAsync());
