@@ -44,6 +44,22 @@ async function probe(enrich = true) {
   return { ...view, state: () => state }
 }
 
+test('Watchlist opens Alerts for the selected USD listing and disables the shortcut for a non-USD quote', async t => {
+  seed()
+  t.mock.method(watchlistApi, 'getWatchlist', async () => [aapl, msft])
+  t.mock.method(marketDataApi, 'quote', async symbol => ({ ...quote, symbol, currency: symbol === 'AAPL' ? 'USD' : 'CAD' }))
+  const { default: Page } = await import('../src/watchlist/WatchlistPage.tsx')
+  const view = await mount(React.createElement(Page))
+  try {
+    const link = view.container.querySelector<HTMLAnchorElement>('a.alert-button[aria-label="Create Alert — AAPL"]')
+    assert.ok(link)
+    const destination = new URL(link.href)
+    assert.equal(destination.pathname, '/alerts')
+    assert.equal(destination.searchParams.get('symbol'), 'AAPL:NASDAQ')
+    assert.equal(view.container.querySelector<HTMLButtonElement>('button.alert-button[aria-label="Create Alert — MSFT"]')?.disabled, true)
+  } finally { await view.close() }
+})
+
 test('Watchlist identifies simulated quotes and separates old observation from the later receipt', async t => {
   seed()
   t.mock.method(watchlistApi, 'getWatchlist', async () => [aapl])

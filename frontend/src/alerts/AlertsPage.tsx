@@ -10,6 +10,7 @@ import { useAuthSession } from '../auth/useAuthUser'
 import type { PriceAlertErrorCode } from '../api/priceAlertsApi'
 import type { AlertCondition, AlertMonitoring, AlertStatus, AlertTerms, PriceAlert } from './alertsData'
 import { AlertForm } from './AlertForm'
+import { normalizeAlertShortcutSymbol } from './alertShortcuts'
 import { usePriceAlerts } from './usePriceAlerts'
 import './alerts.css'
 
@@ -174,9 +175,12 @@ function AlertsScreen({ authorization }: { authorization: string | null }) {
   const [statusFilter, setStatusFilter] = useState<'all' | AlertStatus>('all')
   const [sidebarOpen, setSidebarOpen] = useState(false)
   const [editing, setEditing] = useState<PriceAlert | null>(null)
+  const [shortcutSymbol, setShortcutSymbol] = useState(() => authorization
+    ? normalizeAlertShortcutSymbol(new URLSearchParams(window.location.search).get('symbol') ?? '') : '')
   const [deleting, setDeleting] = useState<PriceAlert | null>(null)
   const [notice, setNotice] = useState<Notice | null>(null)
   const titleRef = useRef<HTMLHeadingElement>(null)
+  const shortcutFocused = useRef(false)
   const deletePromptRef = useRef<HTMLDivElement>(null)
   const locked = loading || saving || !!loadError
 
@@ -187,6 +191,14 @@ function AlertsScreen({ authorization }: { authorization: string | null }) {
   useEffect(() => {
     if (deleting) deletePromptRef.current?.focus()
   }, [deleting])
+
+  useEffect(() => {
+    if (shortcutSymbol && !locked && !shortcutFocused.current) {
+      shortcutFocused.current = true
+      titleRef.current?.focus({ preventScroll: true })
+      titleRef.current?.scrollIntoView?.({ block: 'center' })
+    }
+  }, [locked, shortcutSymbol])
 
   const symbols = [...new Set(alerts.map(alert => alert.symbol))].sort()
   const selectedAsset = symbols.includes(assetFilter) ? assetFilter : 'all'
@@ -203,7 +215,16 @@ function AlertsScreen({ authorization }: { authorization: string | null }) {
     && (selectedAsset === 'all' || alert.symbol === selectedAsset)
     && (statusFilter === 'all' || statusFilter === alert.status))
 
+  function clearShortcut() {
+    if (!shortcutSymbol) return
+    const url = new URL(window.location.href)
+    url.searchParams.delete('symbol')
+    window.history.replaceState(window.history.state, '', url)
+    setShortcutSymbol('')
+  }
+
   const openForm = (alert: PriceAlert | null) => {
+    if (alert) clearShortcut()
     setEditing(alert)
     setNotice(null)
     titleRef.current?.focus()
@@ -224,6 +245,7 @@ function AlertsScreen({ authorization }: { authorization: string | null }) {
       return false
     }
     setNotice({ area: 'form', message: editing ? 'alerts.alertUpdated' : 'alerts.alertCreatedToast', symbol: terms.symbol })
+    if (!editing) clearShortcut()
     setEditing(null)
     return true
   }
@@ -313,7 +335,7 @@ function AlertsScreen({ authorization }: { authorization: string | null }) {
                 <p>{t(editing ? 'alerts.editDescription' : 'alerts.createAlertDescription')}</p></div>
             </div>
             {feedback('form')}
-            <AlertForm key={editing?.id ?? 'create'} editing={editing} disabled={locked || deleting !== null} saving={saving}
+            <AlertForm key={editing?.id ?? 'create'} editing={editing} initialSymbol={shortcutSymbol} disabled={locked || deleting !== null} saving={saving}
               onCancel={() => openForm(null)} onSave={save} />
           </section>
           <section className="panel how-alerts-card">

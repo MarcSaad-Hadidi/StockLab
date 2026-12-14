@@ -19,6 +19,7 @@ const { createRoot } = await import('react-dom/client')
 const { i18n } = await import('../src/i18n/i18n.ts')
 const { saveAuthSession } = await import('../src/auth/authStorage.ts')
 const { default: AlertsPage } = await import('../src/alerts/AlertsPage.tsx')
+const { marketDataApi } = await import('../src/api/marketDataClient.ts')
 const { createPriceAlertsApi, priceAlertsApi, PriceAlertApiError } = await import('../src/api/priceAlertsApi.ts')
 const { parseAlertTarget } = await import('../src/alerts/alertsData.ts')
 
@@ -45,6 +46,7 @@ const deferredMonitoring = {
 } as const
 
 beforeEach(async () => {
+  window.history.replaceState(null, '', '/alerts')
   window.localStorage.clear()
   saveAuthSession({
     accessToken: 'test-token', tokenType: 'Bearer', expiresAtUtc: new Date(Date.now() + 60000).toISOString(),
@@ -71,6 +73,59 @@ async function mount() {
     },
   }
 }
+
+function enterTarget(container: HTMLElement, value: string) {
+  const input = container.querySelector<HTMLInputElement>('#inline-alert-target')!
+  Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value')!.set!.call(input, value)
+  input.dispatchEvent(new dom.window.Event('input', { bubbles: true }))
+}
+
+test('the alert shortcut preselects the exact USD listing and creates it through the existing form', async t => {
+  window.history.replaceState(null, '', '/alerts?symbol=aapl%3Anasdaq')
+  let finishList!: (alerts: PriceAlert[]) => void
+  t.mock.method(priceAlertsApi, 'list', () => new Promise(resolve => { finishList = resolve }))
+  const aapl = { symbol: 'AAPL:NASDAQ', companyName: 'Apple Inc.', exchange: 'NASDAQ', currency: 'USD', instrumentType: 'Common Stock' }
+  const search = t.mock.method(marketDataApi, 'search', async () => [
+    { ...aapl, symbol: 'AAPL:NYSE', exchange: 'NYSE' }, aapl,
+  ])
+  const create = t.mock.method(priceAlertsApi, 'create', async () => ({ ...alert, symbol: aapl.symbol, condition: 'below' as const, targetPrice: '190.125' }))
+  const page = await mount()
+  try {
+    assert.notEqual(document.activeElement?.id, 'create-alert-title', 'wait for the list before scrolling to the form')
+    await act(async () => finishList([]))
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 25)) })
+    assert.equal(document.activeElement?.id, 'create-alert-title')
+    assert.equal(search.mock.calls[0]?.arguments[0], 'AAPL')
+    assert.equal(search.mock.calls[0]?.arguments[2], true)
+    assert.match(page.container.querySelector('.alert-asset-search')!.textContent!, /AAPL:NASDAQ/)
+    await page.click('.condition-options button:nth-child(2)')
+    await act(async () => enterTarget(page.container, '190,125'))
+    await page.click('#create-alert-form button[type="submit"]')
+    assert.deepEqual(create.mock.calls[0]?.arguments[2], { symbol: 'AAPL:NASDAQ', condition: 'below', targetPrice: '190.125' })
+    assert.match(page.container.querySelector('.alert-row')?.textContent ?? '', /AAPL:NASDAQ/)
+    assert.match(page.container.querySelector('.create-alert-card [role="status"]')?.textContent ?? '', /AAPL:NASDAQ alert created/)
+    assert.equal(window.location.search, '')
+  } finally { await page.dispose() }
+})
+
+test('an alert shortcut cannot select a non-USD listing or fall back to a different exchange', async t => {
+  window.history.replaceState(null, '', '/alerts?symbol=ABC%3ATSX')
+  t.mock.method(priceAlertsApi, 'list', async () => [])
+  t.mock.method(marketDataApi, 'search', async () => [
+    { symbol: 'ABC:TSX', companyName: 'ABC', exchange: 'TSX', currency: 'CAD', instrumentType: 'Common Stock' },
+    { symbol: 'ABC:NYSE', companyName: 'ABC', exchange: 'NYSE', currency: 'USD', instrumentType: 'Common Stock' },
+  ])
+  const create = t.mock.method(priceAlertsApi, 'create', async () => alert)
+  const page = await mount()
+  try {
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 25)) })
+    assert.match(page.container.querySelector('.alert-asset-search')!.textContent!, /Select a different USD common stock/)
+    await act(async () => enterTarget(page.container, '100'))
+    await page.click('#create-alert-form button[type="submit"]')
+    assert.equal(create.mock.callCount(), 0)
+    assert.ok(page.container.querySelector('#alert-symbol-error'))
+  } finally { await page.dispose() }
+})
 
 test('loads recorded triggers, displays exact prices and filters the persisted rows', async t => {
   const trigger: PriceAlert = {

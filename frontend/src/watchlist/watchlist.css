@@ -13,7 +13,7 @@
 body { margin: 0; background: var(--sl-dark-page, #f6f8fc); }
 button, input, select { font: inherit; }
 button { cursor: pointer; }
-button:focus-visible, input:focus-visible, select:focus-visible { outline: 3px solid rgba(47, 123, 240, .25); outline-offset: 2px; }
+button:focus-visible, input:focus-visible, select:focus-visible, .alert-button:focus-visible { outline: 3px solid rgba(47, 123, 240, .25); outline-offset: 2px; }
 
 .watchlist-page {
   --ink: var(--sl-dark-text, #14213d);
@@ -249,7 +249,6 @@ h1 span { margin-left: 2px; color: var(--sl-dark-red, #e4a857); font-size: .75em
   .watchlist-price strong { font-size: 11px; }
   .watchlist-change strong, .watchlist-change small { font-size: 9px; }
   .details-button, .alert-button, .remove-button { padding-inline: 5px; font-size: 9px; }
-  .alert-button .icon { display: none; }
   .remove-button .icon { width: 13px; height: 13px; }
 }
 

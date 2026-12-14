@@ -265,6 +265,7 @@ test('a symbol-only ETF never shows a paper order or stock-only enrichment', asy
     assert.equal(view.container.querySelector('.stock-ai-card'), null)
     await act(async () => lookup.resolve([listing('SPY:NYSE', 'Common Stock', 'NYSE'), listing('SPY:NASDAQ', 'ETF')]))
     assert.equal(view.container.querySelector('#stock-order-type'), null)
+    assert.equal(view.container.querySelector('.stock-details-actions a[href^="/alerts"]'), null)
     assert.equal(view.container.querySelector('.stock-ai-card'), null)
     assert.match(view.container.textContent!, /ETF/)
   } finally { await view.close() }
@@ -279,6 +280,11 @@ test('a symbol-only stock shows its ticket only after the listing is identified'
     await act(async () => lookup.resolve([listing('AAPL:NASDAQ', 'Common Stock')]))
     assert.ok(view.container.querySelector('#stock-order-type'))
     assert.ok(view.container.querySelector('.stock-ai-card'))
+    const link = view.container.querySelector<HTMLAnchorElement>('.stock-details-actions a[href^="/alerts"]')
+    assert.equal(link?.textContent?.trim(), 'Create Alert')
+    assert.equal(new URL(link!.href).searchParams.get('symbol'), 'AAPL:NASDAQ')
+    await act(async () => clearAuthSession())
+    assert.equal(view.container.querySelector('.stock-details-actions a[href^="/alerts"]'), null)
   } finally { await view.close() }
 })
 

@@ -1,5 +1,6 @@
 import { normalizeOperand, amountSign, subtractAmounts } from '../api/decimalMath';
 import { isPositiveAmount } from '../api/decimalAmount';
+import { alertShortcutRoute } from '../alerts/alertShortcuts';
 import { FinancialLineChart } from "../components/charts/FinancialLineChart";
 import { memo, useCallback, useEffect, useRef, useState, type FormEvent, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
@@ -447,6 +448,9 @@ export function StockDetailsPage({
     : undefined;
   const assetType = instrumentType || listing?.instrumentType;
   const canTrade = !isPair && assetType === "Common Stock";
+  const alertCurrency = quote.data?.currency ?? listing?.currency;
+  const alertHref = isAuthenticated && canTrade && alertCurrency === "USD"
+    ? alertShortcutRoute(symbol, quote.data?.exchange) : null;
   const resolvingAssetType = !isPair && !instrumentType &&
     (listings.loading || (!listings.error && !requestedExchange && quote.loading));
   const orderCash = useOrderCash(canTrade);
@@ -734,14 +738,9 @@ export function StockDetailsPage({
                 ? t("stockDetails.inWatchlist")
                 : t("stockDetails.addToWatchlist", { symbol })}
             </button>
-            <button
-              className="stock-outline-button"
-              type="button"
-              disabled
-              title={t("businessData.unavailable")}
-            >
-              {t("alerts.createAlert")}
-            </button>
+            {alertHref ? <a className="stock-outline-button" href={alertHref}>{t("alerts.createAlert")}</a>
+              : <button className="stock-outline-button" disabled type="button"
+                title={t(isAuthenticated ? "alerts.shortcutUnsupported" : "alerts.shortcutSignIn")}>{t("alerts.createAlert")}</button>}
           </div>
         </header>
         <div className="stock-watchlist-feedback">
