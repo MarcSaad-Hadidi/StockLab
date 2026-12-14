@@ -1,3 +1,4 @@
+import { setTestTimeZone } from './fixtures/timeZone.ts'
 import assert from 'node:assert/strict'
 import { beforeEach, test, type TestContext } from 'node:test'
 import { registerHooks } from 'node:module'
@@ -71,6 +72,29 @@ async function mount(t: TestContext, handler: (request: Request, index: number) 
     async close() { await act(async () => root.unmount()); container.remove() },
   }
 }
+
+test('transaction history shows local execution and quote times while sending UTC date filters unchanged', async t => {
+  setTestTimeZone(t, 'America/Toronto')
+  const response = await history().json()
+  const executedAtUtc = '2026-11-29T03:15:00Z'
+  const quoteObservedAtUtc = '2026-11-29T03:14:00Z'
+  Object.assign(response.items[0], { executedAtUtc, quoteObservedAtUtc, quoteSource: 'TwelveData' })
+  const view = await mount(t, async () => Response.json(response))
+  try {
+    await view.tick()
+    const execution = view.container.querySelector('time.date-cell')!
+    assert.equal(execution.getAttribute('datetime'), executedAtUtc)
+    assert.equal(execution.querySelector('span')?.textContent, 'Nov 28, 2026')
+    assert.match(execution.querySelector('small')?.textContent ?? '', /^10:15\s+PM$/)
+    const quote = view.container.querySelector('[data-market-provenance] time')!
+    assert.equal(quote.getAttribute('datetime'), quoteObservedAtUtc)
+    assert.match(quote.textContent ?? '', /Nov 28, 2026.*10:14:00\s+PM$/)
+    await view.fill('Filter from date', '2026-11-29')
+    await view.tick()
+    assert.equal(new URL(view.requests.at(-1)!.url, 'http://localhost').searchParams.get('from'), '2026-11-29')
+    assert.match(view.container.querySelector('.simulation-note')?.textContent ?? '', /Date filters use UTC/)
+  } finally { await view.close() }
+})
 
 test('transaction history shows the execution quote source and observation time only when recorded', async t => {
   const response = await history().json()

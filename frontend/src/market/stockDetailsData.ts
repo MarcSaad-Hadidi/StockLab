@@ -66,12 +66,12 @@ export function historyQuery(
 // Sample labels, not observations: all received closes stay on the plotted curve.
 export function stockChartSeries(history: StockHistory, range: ChartRange, locale: string) {
   const intraday = history.interval === "Minute" || history.interval === "Hour";
-  const style: Intl.DateTimeFormatOptions = { timeZone: "UTC" };
+  const calendarStyle: Intl.DateTimeFormatOptions = intraday ? {} : { timeZone: "UTC" };
   const pointFormat = new Intl.DateTimeFormat(locale, {
-    ...style, dateStyle: "medium", ...(intraday ? { timeStyle: "short" } : {}),
+    ...calendarStyle, dateStyle: "medium", ...(intraday ? { timeStyle: "short" } : {}),
   });
   const tickFormat = new Intl.DateTimeFormat(locale, {
-    ...style,
+    ...calendarStyle,
     ...(range === "1D" ? { hour: "numeric", minute: "2-digit" }
       : range === "5Y" || range === "MAX" ? { month: "short", year: "numeric" }
         : { month: "short", day: "numeric" }),
@@ -86,7 +86,7 @@ export function stockChartSeries(history: StockHistory, range: ChartRange, local
     const date = Date.parse(bar.periodDate ?? bar.openTimeUtc!);
     dates.push(date);
     values.push(bar.close);
-    labels.push(pointFormat.format(date) + (intraday ? " UTC" : ""));
+    labels.push(pointFormat.format(date));
     min = Math.min(min, bar.close);
     max = Math.max(max, bar.close);
   }

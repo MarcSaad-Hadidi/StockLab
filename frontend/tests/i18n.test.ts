@@ -1,3 +1,4 @@
+import { setTestTimeZone } from './fixtures/timeZone.ts'
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { readFileSync, readdirSync } from 'node:fs'
@@ -139,7 +140,8 @@ test('dynamic chart ranges and data labels have translations in both languages',
   }
 })
 
-test('formats the same financial values and dates for each locale', () => {
+test('formats the same financial values and calendar dates for each locale', t => {
+  setTestTimeZone(t, 'America/Toronto')
   assert.equal(formatNumber(1234.5, 'en'), '1,234.50')
   assert.equal(formatNumber(1234.5, 'fr'), '1\u202f234,50')
   assert.equal(formatCurrency(1234.5, 'en'), '$1,234.50')
@@ -151,6 +153,15 @@ test('formats the same financial values and dates for each locale', () => {
   assert.equal(formatDate('2026-06-01', 'fr'), '1 juin 2026')
   assert.equal(formatTime('15:18', 'en'), '3:18 PM')
   assert.equal(formatTime('15:18', 'fr'), '15:18')
+})
+
+test('instants can roll forward in eastward time zones while calendar dates stay fixed', t => {
+  setTestTimeZone(t, 'Asia/Tokyo')
+  const timestamp = '2026-11-28T22:15:00Z'
+  assert.equal(formatDate(timestamp, 'en'), 'Nov 29, 2026')
+  assert.equal(formatDate(new Date(timestamp), 'fr'), '29 nov. 2026')
+  assert.equal(formatDate(Date.parse(timestamp), 'en'), 'Nov 29, 2026')
+  assert.equal(formatDate('2026-11-28', 'fr'), '28 nov. 2026')
 })
 
 for (const language of ['en', 'fr']) {

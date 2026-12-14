@@ -1,3 +1,4 @@
+import { setTestTimeZone } from './fixtures/timeZone.ts'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { registerHooks } from 'node:module'
@@ -35,6 +36,27 @@ async function mount(component: React.ReactElement) {
   return { container, async close() { await act(async () => root.unmount()); container.remove() } }
 }
 function seed() { window.localStorage.clear(); saveAuthSession(session) }
+
+for (const [language, labels, expected] of [
+  ['en', ['Member Since', 'Account Created'], 'Nov 28, 2026'],
+  ['fr', ['Membre depuis', 'Compte créé le'], '28 nov. 2026'],
+] as const) {
+  test(`Profile shows both account dates on the local day in ${language}`, async t => {
+    setTestTimeZone(t, 'America/Toronto')
+    seed()
+    await setLanguage(language)
+    t.mock.method(profileApi, 'getProfile', async () => ({ ...profile, createdAtUtc: '2026-11-29T03:15:00Z' }))
+    t.mock.method(portfolioApi, 'getPortfolio', async () => capital)
+    const { default: Page } = await import('../src/profile/ProfilePage.tsx')
+    const view = await mount(React.createElement(Page))
+    try {
+      const dates = [...view.container.querySelectorAll('.summary-details > div')]
+        .filter(row => labels.some(label => label === row.querySelector('span')?.textContent))
+        .map(row => row.querySelector('strong')?.textContent)
+      assert.deepEqual(dates, [expected, expected])
+    } finally { await view.close(); await setLanguage('en') }
+  })
+}
 
 for (const language of ['en', 'fr'] as const) {
   test(`Profile updates linked field errors and blocks both save paths in ${language}`, async t => {

@@ -1,3 +1,4 @@
+import { setTestTimeZone } from './fixtures/timeZone.ts'
 import assert from 'node:assert/strict'
 import { beforeEach, test } from 'node:test'
 import { registerHooks } from 'node:module'
@@ -45,6 +46,7 @@ async function mount() {
 
 for (const language of ['en', 'fr']) {
   test(`history chart displays original exact amounts, actual dates and demo provenance in ${language}`, async t => {
+    setTestTimeZone(t, 'America/Toronto')
     await i18n.changeLanguage(language)
     t.mock.method(portfolioApi, 'getPerformanceHistory', async () => history)
     const view = await mount()
@@ -52,7 +54,7 @@ for (const language of ['en', 'fr']) {
       assert.equal(view.container.querySelectorAll('[data-history-plot] button').length, 2)
       for (const point of history.points)
         assert.ok(view.container.textContent?.includes(formatTradeAmount(point.totalValue, language, 2, 'CAD')))
-      assert.match(view.container.textContent ?? '', /UTC/)
+      assert.match(view.container.textContent ?? '', language === 'en' ? /Oct 31, 2026.*8:00:00\s+AM/ : /31 oct\. 2026.*08:00:00/)
       assert.match(view.container.textContent ?? '', /Mock|demo|démo|simul/i)
       assert.equal(view.container.querySelectorAll('[data-market-provenance]').length, 1)
     } finally { await view.close() }
