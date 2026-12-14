@@ -129,6 +129,7 @@ export default function ProfilePage() {
   const { i18n, t } = useTranslation()
   useEffect(() => { document.title = `${t('profile.title')} | StockLab` }, [i18n.language, t])
   const { profile, capital, loading, loadError, saveError, fieldErrors, saving, sessionWarning, save, saveLanguage, reload, clearSaveErrors } = useProfileData()
+  const accountActive = !loading && !loadError && profile?.accountStatus === 'active'
   const preferences = usePreferences()
   const display = usePortfolioDisplay(capital?.currency)
   const languageSaving = useLanguageSaving(profile?.id)
@@ -191,7 +192,12 @@ export default function ProfilePage() {
             <div><span>{t('profile.memberSince')}</span><strong>{profile ? formatDate(profile.createdAtUtc) : '—'}</strong></div>
             <div><span>{t('profile.accountCreated')}</span><strong>{profile ? formatDate(profile.createdAtUtc) : '—'}</strong></div>
             <div><span>{t('profile.initialCapital')}</span><strong>{formatCurrency(display.amount(capital?.initialCapital), i18n.language, 2, display.currency)}</strong></div>
-            <div><span>{t('profile.accountStatus')}</span><strong title={t('businessData.unavailable')}>—</strong></div>
+            <div>
+              <span>{t('profile.accountStatus')}</span>
+              <strong className={accountActive ? 'account-status-text status-active' : 'account-status-text'} role="status">
+                {t(loading ? 'profile.accountStatusLoading' : accountActive ? 'profile.active' : 'profile.accountStatusUnavailable')}
+              </strong>
+            </div>
           </div>
           <div className="summary-actions">
             {editing ? <button key="save" className="summary-primary" disabled={!canSave} form="profile-form" type="submit"><Icon name="edit" size={14} />{t(saving ? 'profile.saving' : 'profile.saveProfile')}</button>

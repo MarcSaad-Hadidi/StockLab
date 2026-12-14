@@ -152,7 +152,9 @@ public sealed class ProfileController(IUserProfileService userProfileService) : 
     private ActionResult<UserProfileResponse> ProfileResult(User user)
     {
         Response.Headers.ETag = $"\"{Convert.ToBase64String(user.Version)}\"";
-        return Ok(ToResponse(user));
+        // An existing user with a database-validated session has an active account.
+        var accountStatus = HttpContext.Features.Get<ValidatedSession>()?.UserId == user.Id ? "active" : null;
+        return Ok(ToResponse(user, accountStatus));
     }
 
     private bool TryReadExpectedVersion(out byte[]? version)
@@ -174,8 +176,8 @@ public sealed class ProfileController(IUserProfileService userProfileService) : 
     private static ApiErrorResponse ProfileNotFound() =>
         new("profile_not_found", "The profile was not found.");
 
-    private static UserProfileResponse ToResponse(User user) =>
+    private static UserProfileResponse ToResponse(User user, string? accountStatus) =>
         new(user.Id, user.DisplayName, user.Email,
             DateTime.SpecifyKind(user.CreatedAtUtc, DateTimeKind.Utc),
-            DateTime.SpecifyKind(user.UpdatedAtUtc, DateTimeKind.Utc), user.PreferredLanguage);
+            DateTime.SpecifyKind(user.UpdatedAtUtc, DateTimeKind.Utc), user.PreferredLanguage, accountStatus);
 }

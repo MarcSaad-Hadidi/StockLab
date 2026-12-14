@@ -297,6 +297,43 @@ test('Profile renders the server account and actual capital without manufactured
   } finally { await view.close() }
 })
 
+for (const [language, label, active, loading, unavailable] of [
+  ['en', 'Account Status', 'Active', 'Loading…', 'Unavailable'],
+  ['fr', 'Statut du compte', 'Actif', 'Chargement…', 'Indisponible'],
+] as const) {
+  test(`Profile shows the loading, unavailable and confirmed account status in ${language}`, async t => {
+    seed()
+    await setLanguage(language)
+    let fail!: (error: ProfileApiError) => void
+    t.mock.method(profileApi, 'getProfile', () => new Promise<Awaited<ReturnType<typeof profileApi.getProfile>>>((_, reject) => { fail = reject }))
+    t.mock.method(portfolioApi, 'getPortfolio', async () => capital)
+    const { default: Page } = await import('../src/profile/ProfilePage.tsx')
+    const view = await mount(React.createElement(Page))
+    const status = () => [...view.container.querySelectorAll('.summary-details > div')]
+      .find(row => row.firstElementChild?.textContent === label)?.querySelector('strong')
+    const assertStatus = (text: string, highlighted = false) => {
+      assert.equal(status()?.textContent, text)
+      assert.equal(status()?.classList.contains('status-active'), highlighted)
+    }
+    try {
+      assertStatus(loading)
+      await act(async () => fail(new ProfileApiError(500, 'server_error')))
+      assertStatus(unavailable)
+      assert.ok(view.container.querySelector('.profile-content > [role="alert"]'))
+
+      t.mock.method(profileApi, 'getProfile', async () => ({ ...profile, preferredLanguage: language }))
+      await act(async () => view.container.querySelector<HTMLButtonElement>('.profile-content > [role="alert"] button')!.click())
+      assertStatus(unavailable)
+
+      t.mock.method(profileApi, 'getProfile', async () => ({ ...profile, preferredLanguage: language, accountStatus: 'active' as const }))
+      await act(async () => {
+        saveAuthSession({ ...session, accessToken: 'fresh-token', user: { ...session.user, preferredLanguage: language } })
+      })
+      assertStatus(active, true)
+    } finally { await view.close(); await setLanguage('en') }
+  })
+}
+
 test('successful edits use the server result and survive a new page load', async (t) => {
   seed()
   let persisted = profile
