@@ -546,8 +546,13 @@ public sealed partial class UserLoginApiTests
 
             var application = new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
             {
+                builder.UseEnvironment("Development");
                 builder.ConfigureAppConfiguration((_, configuration) =>
                 {
+                    // Keep the checked-in defaults and fixture settings. Developer environment variables
+                    // and User Secrets must not fill in Google credentials or additional allowed origins.
+                    configuration.Sources.Clear();
+                    configuration.AddJsonFile("appsettings.json", optional: false, reloadOnChange: false);
                     var values = new Dictionary<string, string?>
                     {
                         ["ConnectionStrings:StockLab"] = "Server=localhost;Database=LoginTestsNeverUsed;Integrated Security=true;TrustServerCertificate=true",
@@ -556,6 +561,8 @@ public sealed partial class UserLoginApiTests
                         ["Jwt:SigningKey"] = signingKey,
                         ["LoginRateLimit:PermitLimit"] = loginPermitLimit.ToString(),
                         ["LoginRateLimit:Window"] = loginWindow,
+                        ["GoogleAuth:Enabled"] = "false",
+                        ["MarketData:Provider"] = "Mock",
                         ["Cors:AllowedOrigins:0"] = "https://frontend.example.test",
                         ["ForwardedHeaders:KnownProxies:0"] = trustedProxyAddress
                     };
