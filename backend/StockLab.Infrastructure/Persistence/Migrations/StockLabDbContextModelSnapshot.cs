@@ -892,6 +892,30 @@ namespace StockLab.Infrastructure.Persistence.Migrations
                     b.ToTable("Watchlists", (string)null);
                 });
 
+            modelBuilder.Entity("StockLab.Infrastructure.Events.EventReceipt", b =>
+                {
+                    b.Property<Guid>("EventId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("BodyHash")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<string>("EventType")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<DateTime>("ReceivedAtUtc")
+                        .HasColumnType("datetime2");
+
+                    b.HasKey("EventId");
+
+                    b.ToTable("DomainEventReceipts");
+                });
+
             modelBuilder.Entity("StockLab.Infrastructure.Events.OutboxMessage", b =>
                 {
                     b.Property<Guid>("EventId")

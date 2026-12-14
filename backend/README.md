@@ -25,6 +25,11 @@ replay. Pending, failed, skipped and partially published runs wait for completio
 Keep published model rows while their runs are in the journal to preserve deduplication.
 The importer never loads model binaries, changes the active model or contacts AWS.
 
+### Optional Azure Service Bus delivery
+
+See the [Azure deployment and recovery guide](../infra/azure/README.md). Delivery
+defaults to off. Apply `AddDomainEventReceipts` before enabling it.
+
 ## Architecture
 
 ```text

@@ -85,6 +85,7 @@ builder.Services.AddOpenApi(options =>
 builder.Services.AddHealthChecks().AddCheck<SqlServerReadinessHealthCheck>("sql_server",
     failureStatus: HealthStatus.Unhealthy, tags: ["ready"], timeout: SqlServerReadinessHealthCheck.ProbeTimeout);
 builder.Services.AddPersistence(builder.Configuration);
+builder.Services.AddDomainEventBus(builder.Configuration);
 var retrainingJournal = builder.Configuration["DomainEvents:RetrainingStatePath"];
 if (!string.IsNullOrWhiteSpace(retrainingJournal))
     builder.Services.AddHostedService(provider =>

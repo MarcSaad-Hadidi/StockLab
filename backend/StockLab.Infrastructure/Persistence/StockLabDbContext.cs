@@ -9,6 +9,7 @@ public class StockLabDbContext(DbContextOptions<StockLabDbContext> options) : Db
 {
     public DbSet<User> Users => Set<User>();
     public DbSet<OutboxMessage> DomainEventOutbox => Set<OutboxMessage>();
+    public DbSet<EventReceipt> DomainEventReceipts => Set<EventReceipt>();
     public DbSet<UserSessionRevocation> UserSessionRevocations => Set<UserSessionRevocation>();
     public DbSet<Portfolio> Portfolios => Set<Portfolio>();
     public DbSet<PortfolioValuationSnapshot> PortfolioValuationSnapshots => Set<PortfolioValuationSnapshot>();
