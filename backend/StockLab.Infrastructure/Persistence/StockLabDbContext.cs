@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using StockLab.Domain.Entities;
+using StockLab.Infrastructure.Events;
 using StockLab.Infrastructure.Persistence.Configurations;
 
 namespace StockLab.Infrastructure.Persistence;
@@ -7,6 +8,8 @@ namespace StockLab.Infrastructure.Persistence;
 public class StockLabDbContext(DbContextOptions<StockLabDbContext> options) : DbContext(options)
 {
     public DbSet<User> Users => Set<User>();
+    public DbSet<OutboxMessage> DomainEventOutbox => Set<OutboxMessage>();
+    public DbSet<EventReceipt> DomainEventReceipts => Set<EventReceipt>();
     public DbSet<UserSessionRevocation> UserSessionRevocations => Set<UserSessionRevocation>();
     public DbSet<Portfolio> Portfolios => Set<Portfolio>();
     public DbSet<PortfolioValuationSnapshot> PortfolioValuationSnapshots => Set<PortfolioValuationSnapshot>();

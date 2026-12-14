@@ -19,6 +19,7 @@ using StockLab.Api.DTOs;
 
 using StockLab.Infrastructure.MarketEnrichment;
 using StockLab.Infrastructure.Persistence;
+using StockLab.Infrastructure.Events;
 using StockLab.Infrastructure.Identity;
 using StockLab.Infrastructure.Trading;
 using StockLab.Infrastructure.Portfolios;
@@ -84,6 +85,11 @@ builder.Services.AddOpenApi(options =>
 builder.Services.AddHealthChecks().AddCheck<SqlServerReadinessHealthCheck>("sql_server",
     failureStatus: HealthStatus.Unhealthy, tags: ["ready"], timeout: SqlServerReadinessHealthCheck.ProbeTimeout);
 builder.Services.AddPersistence(builder.Configuration);
+builder.Services.AddDomainEventBus(builder.Configuration);
+var retrainingJournal = builder.Configuration["DomainEvents:RetrainingStatePath"];
+if (!string.IsNullOrWhiteSpace(retrainingJournal))
+    builder.Services.AddHostedService(provider =>
+        ActivatorUtilities.CreateInstance<RetrainingEventWorker>(provider, retrainingJournal));
 builder.Services.AddUserRegistration();
 builder.Services.AddPasswordRecovery(builder.Configuration, builder.Environment);
 builder.Services.AddGoogleAuthentication(builder.Configuration, builder.Environment);

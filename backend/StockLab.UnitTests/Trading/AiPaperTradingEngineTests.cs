@@ -313,6 +313,14 @@ public sealed class AiPaperTradingEngineTests
         Assert.Equal(first with { IsIdempotentReplay = true }, replay);
         await using var db = f.CreateDbContext();
         Assert.Equal(2, await db.AiTrades.CountAsync());
+        var messages = await db.DomainEventOutbox.ToDictionaryAsync(row => row.EventId);
+        Assert.Equal(2, messages.Count);
+        foreach (var trade in await db.AiTrades.ToListAsync())
+        {
+            var message = messages[trade.Id];
+            Assert.Equal("AiTradeExecuted", message.EventType);
+            Assert.Contains(trade.AiDecisionId!.Value.ToString(), message.Body);
+        }
         Assert.Equal(95000m, (await db.AiTraderPortfolios.SingleAsync()).CashBalance);
         Assert.Equal(50m, (await db.AiTraderPositions.SingleAsync()).Quantity);
     }
