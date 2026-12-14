@@ -10,6 +10,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { WatchlistItem } from './watchlistData'
 import { useWatchlistData } from './useWatchlistData'
 import { WatchlistFeedback } from './WatchlistFeedback'
+import { WatchlistTrend } from './WatchlistTrend'
 import { getAuthSession } from '../auth/authStorage'
 import { MarketDataProvenance } from '../components/market-data/MarketDataProvenance'
 import { getTrendTone } from '../components/trend/trend'
@@ -88,7 +89,7 @@ function WatchlistRow({ item, removing, onDetails, onRemove }: { item: Watchlist
         <strong><CurrencyText value={item.currency ? formatSignedCurrency(item.change, undefined, 2, item.currency) : '—'} /></strong>
         <small>{formatSignedPercent(item.changePercent)}</small>
       </div>
-      <div className="watchlist-trend"><span className="cell-label">{t('watchlist.chart7d')}</span><span title={t('businessData.unavailable')}>—</span></div>
+      <WatchlistTrend symbol={item.symbol} />
       <div className="watchlist-actions">
         <button aria-label={`${t('watchlist.stockDetails')} — ${item.symbol}`} className="details-button" onClick={() => onDetails(item)} type="button"><Icon name="external-link" size={14} /></button>
         {alertHref ? <a aria-label={alertLabel} className="alert-button" href={alertHref} title={alertLabel}><Icon name="bell" size={14} /></a>

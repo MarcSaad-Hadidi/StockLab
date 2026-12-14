@@ -591,6 +591,15 @@
     "symbol": "Symbole",
     "company": "Entreprise",
     "chart7d": "Graphique (7 j)",
+    "history": {
+      "chart": "{{symbol}} · {{count}} clôtures du {{first}} au {{last}} · {{change}}",
+      "loading": "Chargement…",
+      "empty": "Aucun historique",
+      "insufficient": "Données insuffisantes",
+      "simulated": "Données simulées",
+      "rateLimited": "Quota atteint",
+      "unavailable": "Indisponible temporairement"
+    },
     "marketOpen": "Marché ouvert",
     "stocksWatching": "Actions surveillées",
     "previewPrices": "Les prix et variations sont simulés dans cet aperçu.",

@@ -591,6 +591,15 @@
     "symbol": "Symbol",
     "company": "Company",
     "chart7d": "Chart (7D)",
+    "history": {
+      "chart": "{{symbol}} · {{count}} closes from {{first}} to {{last}} · {{change}}",
+      "loading": "Loading…",
+      "empty": "No history",
+      "insufficient": "Insufficient data",
+      "simulated": "Simulated data",
+      "rateLimited": "Rate limited",
+      "unavailable": "Temporarily unavailable"
+    },
     "marketOpen": "Market open",
     "stocksWatching": "Stocks you’re watching",
     "previewPrices": "Prices and changes are simulated for this preview.",
