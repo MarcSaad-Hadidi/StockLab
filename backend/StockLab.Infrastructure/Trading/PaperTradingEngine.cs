@@ -6,6 +6,8 @@ using StockLab.Application.Exceptions;
 using StockLab.Application.Interfaces;
 using StockLab.Application.Trading;
 using StockLab.Domain.Entities;
+using StockLab.Domain.Events;
+using StockLab.Infrastructure.Events;
 using StockLab.Infrastructure.Persistence;
 
 namespace StockLab.Infrastructure.Trading;
@@ -181,6 +183,10 @@ public sealed class PaperTradingEngine(
                     QuoteObservedAtUtc = request.Quote.AsOfUtc.ToUniversalTime()
                 };
                 dbContext.Transactions.Add(transaction);
+                dbContext.DomainEventOutbox.Add(OutboxMessage.Create(transaction.Id, now, new TradeExecuted(
+                    transaction.Id, transaction.OrderId, portfolioId, authenticatedUserId, transaction.Symbol,
+                    transaction.Side, transaction.Quantity, transaction.ExecutionPrice, transaction.TotalAmount,
+                    portfolio.Currency)));
                 await dbContext.SaveChangesAsync(cancellationToken);
                 await databaseTransaction.CommitAsync(cancellationToken);
 

@@ -2,6 +2,29 @@
 
 The backend targets .NET 10. Install the .NET 10 SDK before building locally.
 
+## Domain events
+
+Apply the `AddDomainEventOutbox` migration before upgrading API or operator processes.
+Successful personal and AI trades and price alert transitions write to `DomainEventOutbox`
+in their database transaction. A failed save rolls back both changes. Business operations
+do not require cloud credentials. Rows accumulate until a publisher processes them.
+
+Each JSON body has `eventId`, `eventType`, `schemaVersion` (1), `occurredAtUtc` (UTC)
+and typed `data` defined in [DomainEvents.cs](StockLab.Domain/Events/DomainEvents.cs).
+Consumers should deduplicate by event ID. Trade events use the trade ID. Alert events
+get a fresh ID for each successful trigger so a reactivated alert can fire again.
+Restrict database and broker access to trusted services. Bodies include user and
+portfolio identifiers and must stay out of application logs.
+
+To enable `ModelRetrained`, set `DomainEvents__RetrainingStatePath` to a trusted,
+read-only mount or atomic mirror of the ML orchestrator's `models/retraining/state.json`.
+Leave it unset when that journal is unavailable. The API reads schema v1 on startup
+and every minute. The first import includes historical completed runs. Each model in
+a completed run produces one event keyed by its stable `training_run_id`, even on
+replay. Pending, failed, skipped and partially published runs wait for completion.
+Keep published model rows while their runs are in the journal to preserve deduplication.
+The importer never loads model binaries, changes the active model or contacts AWS.
+
 ## Architecture
 
 ```text

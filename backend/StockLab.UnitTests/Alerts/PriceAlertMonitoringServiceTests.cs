@@ -425,6 +425,25 @@ public sealed class PriceAlertMonitoringServiceTests
         Assert.Empty((await service.RunOnceAsync()).Matches);
         Assert.Single(provider.Calls);
         Assert.Equal(triggeredAt, (await fresh.PriceAlerts.AsNoTracking().SingleAsync()).TriggeredAtUtc);
+        var message = await fresh.DomainEventOutbox.SingleAsync();
+        Assert.Equal("PriceAlertTriggered", message.EventType);
+        Assert.Contains(alert.Id.ToString(), message.Body);
+        Assert.Contains("999999999999999.9999", message.Body);
+    }
+
+    [Fact]
+    public async Task Alert_remains_active_if_event_cannot_be_persisted()
+    {
+        await using var f = await MonitoringDatabase.CreateAsync();
+        await f.SeedAsync(f.Alert("AAPL", "Above", 100m));
+        await f.Db.Database.ExecuteSqlRawAsync("""
+            CREATE TRIGGER reject_event BEFORE INSERT ON DomainEventOutbox
+            BEGIN SELECT RAISE(ABORT, 'Outbox failure'); END;
+            """);
+        var provider = new QuoteProvider((_, _) => Task.FromResult<StockQuote?>(Quote("AAPL", 200m, QuoteTime)));
+        await Assert.ThrowsAsync<DbUpdateException>(() => Service(f, provider).RunOnceAsync());
+        Assert.Equal("Active", (await f.Db.PriceAlerts.AsNoTracking().SingleAsync()).Status);
+        Assert.False(await f.Db.DomainEventOutbox.AnyAsync());
     }
 
     [Theory]
@@ -460,7 +479,8 @@ public sealed class PriceAlertMonitoringServiceTests
 
         await Service(f, provider).RunOnceAsync();
 
-        var sql = Assert.Single(commands.Text);
+        var sql = Assert.Single(commands.Text, command => command.StartsWith("SELECT", StringComparison.Ordinal));
+        Assert.Single(commands.Text, command => command.StartsWith("INSERT INTO \"DomainEventOutbox\"", StringComparison.Ordinal));
         Assert.Contains("WHERE", sql);
         Assert.Contains("Active", sql);
         Assert.DoesNotContain("JOIN \"Users\"", sql);
