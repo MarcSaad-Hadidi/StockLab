@@ -1,3 +1,4 @@
+import { setTestTimeZone } from './fixtures/timeZone.ts'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { fractionPoints, positionPnlPercent, equityInRange, formatAiTimestamp } from '../src/ai-trader/aiTraderData.ts'
@@ -30,5 +31,13 @@ test('UTC ranges use calendar months with clamped days and preserve only genuine
   assert.deepEqual(equityInRange([], 'ALL', now), [])
   const february = [{ ...equity, valuedAtUtc: '2026-02-28T00:00:00Z' }]
   assert.deepEqual(equityInRange(february, '1M', new Date('2026-03-31T00:00:00Z')), february)
-  assert.match(formatAiTimestamp('2026-10-20T15:30:00Z', 'en'), /2026.*15:30|2026.*3:30/)
+})
+
+test('AI event timestamps use both sides of the browser spring DST transition', t => {
+  setTestTimeZone(t, 'America/Toronto')
+  assert.match(formatAiTimestamp('2026-03-08T06:59:00Z', 'en'), /^Mar 8, 2026.*1:59\s+AM$/)
+  assert.match(formatAiTimestamp('2026-03-08T07:01:00Z', 'en'), /^Mar 8, 2026.*3:01\s+AM$/)
+  assert.match(formatAiTimestamp('2026-03-08T06:59:00Z', 'fr'), /^8 mars 2026.*01:59$/)
+  assert.match(formatAiTimestamp('2026-03-08T07:01:00Z', 'fr'), /^8 mars 2026.*03:01$/)
+  assert.equal(formatAiTimestamp(null, 'fr'), '—')
 })

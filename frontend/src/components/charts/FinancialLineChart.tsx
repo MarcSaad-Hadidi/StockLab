@@ -107,8 +107,8 @@ export function FinancialLineChart(props: FinancialLineChartProps) {
         margin={{ left: 4, right: 28, top: 28, bottom: 12 }}
         xAxis={[{
           ...(timestamps ? {
-            scaleType: 'utc' as const, data: timestamps.map(value => new Date(value)), domainLimit: 'strict' as const,
-            valueFormatter: (value: Date) => props.formatAxisLabel?.(value.getTime()) ?? value.toISOString(),
+            scaleType: 'time' as const, data: timestamps.map(value => new Date(value)), domainLimit: 'strict' as const,
+            valueFormatter: (value: Date) => props.formatAxisLabel?.(value.getTime()) ?? value.toLocaleString(),
           } : {
             scaleType: 'point' as const, data: values.map((_, index) => index),
             tickInterval: stockCursor?.tickIndexes,

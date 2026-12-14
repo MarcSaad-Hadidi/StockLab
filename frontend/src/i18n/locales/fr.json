@@ -505,7 +505,7 @@
     "loadError": "Impossible de charger les transactions. Vérifiez votre connexion et votre session, puis réessayez.",
     "invalidDates": "La date de fin doit être égale ou postérieure à la date de début.",
     "allTime": "Totaux du compte depuis son ouverture",
-    "paperTradingNote": "Historique des transactions fictives. Dates et heures affichées en UTC.",
+    "paperTradingNote": "Historique des transactions fictives. Les dates et heures des transactions sont affichées dans votre fuseau horaire. Les filtres de date utilisent l’UTC.",
     "assetTypeUnavailable": "Les catégories d’actifs ne sont pas encore disponibles pour les transactions enregistrées.",
     "vsLast30Days": "par rapport aux 30 derniers jours",
     "filters": {

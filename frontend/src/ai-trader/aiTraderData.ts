@@ -16,8 +16,8 @@ export const formatAiCurrency = (value: number | string | null | undefined, lang
 export const formatAiSignedCurrency = (value: number | string | null | undefined, language?: string, digits = 2, currency = 'USD') => formatSignedCurrency(value, language, digits, currency, true)
 export function formatAiTimestamp(value: string | null, language: string) {
   return value === null ? '—' : new Intl.DateTimeFormat(localeForLanguage(language), {
-    dateStyle: 'medium', timeStyle: 'short', timeZone: 'UTC',
-  }).format(new Date(value)) + ' UTC'
+    dateStyle: 'medium', timeStyle: 'short',
+  }).format(new Date(value))
 }
 
 export function equityInRange(rows: readonly AiTraderEquityResponse[], range: EquityRange, now = new Date()) {

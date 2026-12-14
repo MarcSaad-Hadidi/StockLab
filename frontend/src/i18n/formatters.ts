@@ -89,17 +89,15 @@ export function formatTime(value: string, language = i18n.language) {
   }).format(new Date(`1970-01-01T${value}:00.000Z`))
 }
 
+/** Display instants in the browser's time zone and preserve date-only calendar values. */
 export function formatDate(value: string | number | Date, language = i18n.language) {
-  const date = value instanceof Date
-    ? value
-    : typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value)
-      ? new Date(`${value}T00:00:00.000Z`)
-      : new Date(value)
+  const isCalendarDate = typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value)
+  const date = value instanceof Date ? value : new Date(value)
 
   return new Intl.DateTimeFormat(localeForLanguage(language), {
     day: 'numeric',
     month: 'short',
-    timeZone: 'UTC',
+    ...(isCalendarDate ? { timeZone: 'UTC' } : {}),
     year: 'numeric',
   }).format(date)
 }

@@ -12,9 +12,9 @@ export function MarketDataProvenance({ source, asOfUtc, receivedAtUtc, compact =
   const label = source === 'Mock' ? t('marketProvenance.mock') : source === 'TwelveData' ? 'Twelve Data'
     : source === 'AlphaVantage' ? 'Alpha Vantage' : t('marketProvenance.unknownSource')
   const formatter = new Intl.DateTimeFormat(localeForLanguage(i18n.language), {
-    dateStyle: 'medium', timeStyle: 'medium', timeZone: 'UTC',
+    dateStyle: 'medium', timeStyle: 'medium',
   })
-  const format = (value: string) => `${formatter.format(new Date(value))} UTC`
+  const format = (value: string) => formatter.format(new Date(value))
   return <span data-market-provenance className={`market-data-provenance${compact ? ' market-data-provenance-compact' : ''}`}>
     <span className={`market-data-source${source === 'Mock' ? ' market-data-source-mock' : ''}`}>{t('marketProvenance.source', { source: label })}</span>
     {!sourceOnly && <span>{usableTime(asOfUtc)

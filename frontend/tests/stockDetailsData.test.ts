@@ -1,3 +1,4 @@
+import { setTestTimeZone } from './fixtures/timeZone.ts'
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
@@ -55,7 +56,8 @@ test("all enabled ranges have honest half-open boundaries; MAX uses bounded dail
   assert.equal(historyQuery("5Y", now)?.interval, "Week");
   assert.equal(historyQuery("YTD", now)?.from, "2026-01-01");
 });
-test("preserves calendar dates and genuine bar count without synthetic points", () => {
+test("preserves market calendar dates and displays actual intraday instants in local time", t => {
+  setTestTimeZone(t, 'America/Toronto');
   const daily = stockChartSeries(data, "3M", "en-US");
   assert.deepEqual(daily.values, [204]);
   assert.deepEqual(daily.labels, ["Sep 7, 2026"]);
@@ -68,13 +70,13 @@ test("preserves calendar dates and genuine bar count without synthetic points", 
       {
         ...data.bars[0],
         periodDate: null,
-        openTimeUtc: "2026-09-07T14:00:00Z",
+        openTimeUtc: "2026-09-08T02:00:00Z",
       },
     ],
   };
   const point = stockChartSeries(intraday, "1D", "en-US");
-  assert.match(point.labels[0], /2:00 PM UTC$/);
-  assert.equal(point.ticks.get(0), "2:00 PM");
+  assert.match(point.labels[0], /^Sep 7, 2026.*10:00\s+PM$/);
+  assert.match(point.ticks.get(0)!, /^10:00\s+PM$/);
 });
 
 test("MAX reads actual daily prices across a split instead of accepting an inconsistent monthly aggregate", async () => {
@@ -219,7 +221,8 @@ test("reopening the same symbol and range reuses history until its TTL expires",
 });
 
 
-test("dense intraday keeps all bars while the period changes the label cadence and format", () => {
+test("dense intraday keeps all bars while the period changes the label cadence and format", t => {
+  setTestTimeZone(t, 'America/Toronto');
   const history: StockHistory = { ...data, interval: "Minute",
     bars: Array.from({ length: 1200 }, (_, index) => ({
       ...data.bars[0], periodDate: null, close: 100 + index / 100,
@@ -232,9 +235,9 @@ test("dense intraday keeps all bars while the period changes the label cadence a
   assert.equal(day.values.length, 1200);
   assert.equal(day.labels.length, 1200);
   assert.equal(day.tickIndexes.length, 5);
-  assert.equal(week.tickIndexes.length, 5);
-  assert.equal(new Set(week.ticks.values()).size, 5);
+  assert.equal(week.tickIndexes.length, 6);
+  assert.equal(new Set(week.ticks.values()).size, 6);
   assert.deepEqual([day.tickIndexes[0], day.tickIndexes.at(-1)], [0, 1199]);
   assert.notEqual(day.ticks.get(0), week.ticks.get(0));
-  assert.match(stockChartSeries(history, "1D", "fr-CA").labels[0], /03 h 00 UTC$/);
+  assert.match(stockChartSeries(history, "1D", "fr-CA").labels[0], /23 nov\. 2026.*22 h 00$/);
 });

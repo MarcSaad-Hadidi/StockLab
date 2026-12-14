@@ -2,7 +2,7 @@ import { Sidebar } from '../components/layout/Sidebar'
 import { TopBar } from '../components/layout/TopBar'
 import { MarketDataProvenance } from '../components/market-data/MarketDataProvenance'
 import { PortfolioApiError, portfolioApi, type PortfolioApiTransaction, type TransactionHistoryResponse } from '../api/portfolioApi'
-import { formatCurrency, formatNumber, formatSignedCurrency, formatTradeAmount } from '../i18n/formatters'
+import { formatCurrency, formatDate, formatNumber, formatSignedCurrency, formatTradeAmount, localeForLanguage } from '../i18n/formatters'
 import { PortfolioCurrencyNotice } from '../portfolio/PortfolioCurrencyNotice'
 import { usePortfolioDisplay } from '../portfolio/usePortfolioDisplay'
 import { useTranslation } from 'react-i18next'
@@ -95,17 +95,12 @@ function SummaryCard({ detail, icon, label, tone, value }: SummaryCardProps) {
 }
 
 function formatDateParts(isoDate: string, language: string) {
-  const date = new Date(isoDate)
-  const locale = language === 'fr' ? 'fr-FR' : 'en-US'
-  const dateFormatter = new Intl.DateTimeFormat(locale, { day: 'numeric', month: 'short', timeZone: 'UTC', year: 'numeric' })
-  const timeFormatter = new Intl.DateTimeFormat(locale, { hour: 'numeric', minute: '2-digit', timeZone: 'UTC' })
-  return { day: dateFormatter.format(date), time: timeFormatter.format(date) }
+  const timeFormatter = new Intl.DateTimeFormat(localeForLanguage(language), { hour: 'numeric', minute: '2-digit' })
+  return { day: formatDate(isoDate, language), time: timeFormatter.format(new Date(isoDate)) }
 }
 
 function formatFilterDate(value: string, language: string, emptyLabel: string) {
-  if (!value) return emptyLabel
-  const locale = language === 'fr' ? 'fr-FR' : 'en-US'
-  return new Intl.DateTimeFormat(locale, { day: 'numeric', month: 'short', timeZone: 'UTC', year: 'numeric' }).format(new Date(`${value}T00:00:00.000Z`))
+  return value ? formatDate(value, language) : emptyLabel
 }
 
 function toTransaction(transaction: PortfolioApiTransaction): Transaction {

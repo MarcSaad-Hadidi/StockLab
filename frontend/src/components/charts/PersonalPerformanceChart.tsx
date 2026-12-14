@@ -12,9 +12,9 @@ export function PersonalPerformanceChart({ range, ariaLabel }: { range: Portfoli
   const { data, isLoading, error, retry } = usePortfolioPerformanceHistory(range)
   const display = usePortfolioDisplay(data?.currency)
   const fullDate = new Intl.DateTimeFormat(localeForLanguage(i18n.language), {
-    dateStyle: 'medium', timeStyle: 'medium', timeZone: 'UTC',
+    dateStyle: 'medium', timeStyle: 'medium',
   })
-  const date = (value: string) => `${fullDate.format(new Date(value))} UTC`
+  const date = (value: string) => fullDate.format(new Date(value))
   if (isLoading) return <div className="financial-chart-state personal-history-state" aria-busy="true" role="status">{t('personalHistory.loading')}</div>
   if (error) return <div className="financial-chart-state personal-history-state" role="alert">
     <p>{t(error.code === 'unauthorized' ? 'stockDetails.tradeErrors.unauthorized' : 'personalHistory.loadError')}</p>
@@ -27,9 +27,9 @@ export function PersonalPerformanceChart({ range, ariaLabel }: { range: Portfoli
   const amount = (index: number) => formatTradeAmount(values[index], i18n.language, 2, display.currency)
   const labels = points.map(point => date(point.recordedAtUtc))
   const axisDate = new Intl.DateTimeFormat(localeForLanguage(i18n.language), range === '1D'
-    ? { hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone: 'UTC' }
-    : range === 'ALL' ? { month: 'short', year: '2-digit', timeZone: 'UTC' }
-      : { day: 'numeric', month: 'short', timeZone: 'UTC' })
+    ? { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }
+    : range === 'ALL' ? { month: 'short', year: '2-digit' }
+      : { day: 'numeric', month: 'short' })
   return <div className="personal-performance-history">
     {points.length === 1 ? <div className="financial-chart-state personal-history-state" role="status">
       <p>{t('personalHistory.insufficient')}</p>

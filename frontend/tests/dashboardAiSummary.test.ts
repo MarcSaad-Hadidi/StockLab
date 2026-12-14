@@ -1,3 +1,4 @@
+import { setTestTimeZone } from './fixtures/timeZone.ts'
 import assert from 'node:assert/strict'
 import { beforeEach, test } from 'node:test'
 import { registerHooks } from 'node:module'
@@ -44,6 +45,7 @@ async function mount() {
 
 for (const language of ['en', 'fr']) {
   test(`summary loads only performance and formats actual fraction/decimal metrics in ${language}`, async t => {
+    setTestTimeZone(t, 'America/Toronto')
     const paths: string[] = []
     t.mock.method(globalThis, 'fetch', async (input, init) => {
       paths.push(String(input)); assert.equal((init?.headers as Record<string, string>).Authorization, 'Bearer summary-a')
@@ -59,7 +61,7 @@ for (const language of ['en', 'fr']) {
       assert.match(metrics[1]!, language === 'en' ? /-\$2,500\.1234567890123456789/ : /-2\s*500,1234567890123456789\s*\$US/)
       assert.match(metrics[2]!, language === 'en' ? /62\.5%/ : /62,5\s*%/)
       assert.equal(metrics[3], '12')
-      assert.match(view.card().textContent!, /UTC/)
+      assert.match(view.card().textContent!, language === 'en' ? /Oct 20, 2026.*11:30\s+AM/ : /20 oct\. 2026.*11:30/)
       assert.equal(view.card().querySelector('.status-badge'), null, 'availability must not imply running')
       assert.equal(view.card().querySelector('a')?.getAttribute('href'), '/ai-trader')
     } finally { await view.close() }

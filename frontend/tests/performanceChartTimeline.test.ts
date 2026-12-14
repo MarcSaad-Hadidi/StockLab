@@ -1,3 +1,4 @@
+import { setTestTimeZone } from './fixtures/timeZone.ts'
 import assert from 'node:assert/strict'
 import { beforeEach, test } from 'node:test'
 import { registerHooks } from 'node:module'
@@ -63,6 +64,7 @@ function closeTo(actual: number, expected: number, tolerance = 0.01) {
 }
 for (const language of ['en', 'fr']) {
   test(`recorded history preserves one-hour versus three-day gaps and matching interactions in ${language}`, async t => {
+    setTestTimeZone(t, 'America/Toronto')
     await i18n.changeLanguage(language)
     t.mock.method(portfolioApi, 'getPerformanceHistory', async () => history)
     const view = await mount(React.createElement(PersonalPerformanceChart, { range: '1W', ariaLabel: 'Recorded timeline' }))
@@ -72,13 +74,14 @@ for (const language of ['en', 'fr']) {
       closeTo((x[2] - x[1]) / (x[1] - x[0]), 72, 0.05)
       const points = view.container.querySelectorAll<SVGGElement>('.financial-chart-point')
       assert.equal(points.length, 3)
+      const localTimes = language === 'en' ? [/8:00:00\s+AM/, /9:00:00\s+AM/, /8:00:00\s+AM/] : [/08:00:00/, /09:00:00/, /08:00:00/]
       for (let index = 0; index < points.length; index++) {
         await act(async () => points[index].dispatchEvent(new dom.window.FocusEvent('focusin', { bubbles: true })))
         closeTo(Number(points[index].querySelector('circle')?.getAttribute('cx')), x[index])
         closeTo(Number(view.container.querySelector('.financial-chart-crosshair')?.getAttribute('x1')), x[index])
         assert.ok(view.container.querySelector('.financial-chart-value')?.textContent?.includes(
           formatTradeAmount(history.points[index].totalValue, language, 2, 'CAD')))
-        assert.match(points[index].getAttribute('aria-label') ?? '', /UTC/)
+        assert.match(points[index].getAttribute('aria-label') ?? '', localTimes[index])
       }
       const middleHit = points[1].querySelector('rect')!
       closeTo(Number(middleHit.getAttribute('x')), (x[0] + x[1]) / 2)
