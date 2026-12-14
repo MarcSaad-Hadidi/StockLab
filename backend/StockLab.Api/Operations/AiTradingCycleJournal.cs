@@ -5,8 +5,17 @@ namespace StockLab.Api.Operations;
 
 internal sealed record AiTradingCycleJournal(int SchemaVersion, string Database, DateOnly Session,
     string ModelName, string ModelVersion, string[] Symbols, string DatasetSha256, Guid[] DecisionIds,
-    Guid CaptureId, DateTime StartedAtUtc, string Stage, string? FailureCode = null)
+    Guid CaptureId, DateTime StartedAtUtc, string Stage, string? FailureCode = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? RiskPolicy = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ClosingMarksSha256 = null)
 {
+    internal const string DailyMultiAssetPolicy = "daily-multi-asset-v1";
+    internal const string DailyDiversifiedPolicy = "daily-diversified-v1";
+    internal const string DailyBulkPolicy = "daily-bulk-v1";
+    internal const int DiversifiedPositionLimit = 25;
+    internal const int BulkPositionLimit = 1000;
+    internal const int BulkOrderLimit = 50;
+    internal const int StandardOrderLimit = 10;
     private static readonly JsonSerializerOptions Json = new() {
         AllowDuplicateProperties = false, UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow, MaxDepth = 4
     };
@@ -17,9 +26,18 @@ internal sealed record AiTradingCycleJournal(int SchemaVersion, string Database,
             throw new InvalidOperationException();
         var value = JsonSerializer.Deserialize<AiTradingCycleJournal>(File.ReadAllBytes(path), Json)
             ?? throw new InvalidOperationException();
-        if (value.SchemaVersion != 1 || value.DecisionIds is null || value.Symbols is null
-            || value.Symbols.Length is < 1 or > 10 || value.Symbols.Distinct(StringComparer.Ordinal).Count() != value.Symbols.Length
-            || value.DecisionIds.Length > 10 || value.DecisionIds.Contains(Guid.Empty)
+        var validPolicy = value.SchemaVersion switch {
+            1 => value.RiskPolicy is null && value.ClosingMarksSha256 is null,
+            2 => (value.RiskPolicy is DailyMultiAssetPolicy or DailyDiversifiedPolicy) && value.ClosingMarksSha256 is null,
+            3 => value.RiskPolicy == DailyBulkPolicy && value.ClosingMarksSha256 is { } hash
+                && System.Text.RegularExpressions.Regex.IsMatch(hash, "\\A[a-f0-9]{64}\\z"),
+            _ => false
+        };
+        var orderLimit = OrderLimit(value.RiskPolicy);
+        if (!validPolicy || value.DecisionIds is null || value.Symbols is null
+            || value.Symbols.Length < 1 || value.Symbols.Length > orderLimit
+            || value.Symbols.Distinct(StringComparer.Ordinal).Count() != value.Symbols.Length
+            || value.DecisionIds.Length > orderLimit || value.DecisionIds.Contains(Guid.Empty)
             || value.DecisionIds.Distinct().Count() != value.DecisionIds.Length || value.CaptureId == Guid.Empty
             || value.StartedAtUtc == default || value.StartedAtUtc.Kind != DateTimeKind.Utc
             || value.Stage is not ("INFERENCE" or "EXECUTION" or "PERFORMANCE" or "COMPLETED" or "ABANDONED")
@@ -30,6 +48,13 @@ internal sealed record AiTradingCycleJournal(int SchemaVersion, string Database,
             throw new InvalidOperationException();
         return value;
     }
+
+    internal static int OrderLimit(string? profile) => profile switch
+    {
+        DailyBulkPolicy => BulkOrderLimit,
+        DailyDiversifiedPolicy => DiversifiedPositionLimit,
+        _ => StandardOrderLimit
+    };
 
     internal void Save(string path)
     {

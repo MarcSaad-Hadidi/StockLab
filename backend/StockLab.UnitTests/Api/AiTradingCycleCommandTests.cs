@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using System.Diagnostics;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
@@ -44,6 +45,49 @@ public sealed class AiTradingCycleCommandTests : IDisposable
         Assert.Equal(calls, f.ExecutionMarket.Calls.Count + f.ValuationMarket.Calls.Count);
         Assert.Equal(snapshots, await reader.AiTraderValuationSnapshots.CountAsync());
         Assert.Equal(before, await f.StateAsync());
+    }
+
+    [Fact]
+    public async Task Market_cycle_executes_each_own_buy_and_preserves_the_selected_priority()
+    {
+        await using var f = await AiRiskExecutionTests.Fixture();
+        f.ValuationMarket.Prices["MSFT"] = 100m;
+        var inference = new AiDecisionPipelineTests.Inference { Batch = AiDecisionPipelineTests.Batch() with {
+            Decisions = [new("AAPL", AiTradingSignal.Buy, .81m), new("MSFT", AiTradingSignal.Buy, .92m),
+                         new("NVDA", AiTradingSignal.Hold, 1m)]
+        } };
+        await using var services = Services(f, inference, symbols: ["MSFT", "AAPL", "NVDA"]);
+        var settings = Settings();
+        settings["AiTradingCycle:MarketUniverse"] = "true";
+        Assert.Equal(0, await AiTradingCycleCommand.RunAsync(services, settings, new StringWriter()));
+
+        await using var reader = f.CreateDbContext();
+        var decisions = await reader.AiDecisions.ToDictionaryAsync(row => row.Id, row => row.Symbol);
+        var journalPath = Directory.GetFiles(Path.Combine(root, "state"), "session-*.json").Single();
+        using var journal = JsonDocument.Parse(File.ReadAllBytes(journalPath));
+        Assert.Equal(["MSFT", "AAPL", "NVDA"], journal.RootElement.GetProperty("DecisionIds").EnumerateArray()
+            .Select(id => decisions[id.GetGuid()]).ToArray());
+        Assert.Equal(["AAPL", "MSFT"], await reader.AiTrades.OrderBy(row => row.Symbol).Select(row => row.Symbol).ToArrayAsync());
+        Assert.Equal(0, await AiTradingCycleCommand.RunAsync(services, settings, new StringWriter()));
+        Assert.Equal(2, await reader.AiTrades.CountAsync());
+        Assert.Equal(1, inference.Calls);
+    }
+
+    [Fact]
+    public async Task Market_preflight_can_return_holdings_before_any_stock_has_been_selected()
+    {
+        await using var f = await AiRiskExecutionTests.Fixture();
+        var inference = new AiDecisionPipelineTests.Inference();
+        await using var services = Services(f, inference, symbols: []);
+        var settings = Settings();
+        settings["AiTradingCycle:CheckOnly"] = "true";
+        settings["AiTradingCycle:MarketUniverse"] = "true";
+        var output = new StringWriter();
+        Assert.Equal(0, await AiTradingCycleCommand.RunAsync(services, settings, output));
+        using var ready = JsonDocument.Parse(output.ToString());
+        Assert.Equal(new AiRiskOptions().MinimumConfidence, ready.RootElement.GetProperty("minimum_confidence").GetDecimal());
+        Assert.Equal(JsonValueKind.Array, ready.RootElement.GetProperty("held_symbols").ValueKind);
+        Assert.Equal(0, inference.Calls);
     }
 
     [LocalDbFact]
@@ -165,6 +209,276 @@ public sealed class AiTradingCycleCommandTests : IDisposable
         Assert.Equal(0, inference.Calls);
         await using var reader = f.CreateDbContext();
         Assert.Empty(await reader.AiTrades.ToArrayAsync());
+    }
+
+    [Fact]
+    public Task Named_multi_asset_policy_executes_a_valid_score_and_rejects_a_different_policy_on_replay()
+        => AssertNamedPolicyAsync(sql: false);
+
+    [LocalDbFact]
+    [Trait("Category", "SqlServer")]
+    public Task Named_multi_asset_policy_preserves_real_sql_cash_and_replay_identity()
+        => AssertNamedPolicyAsync(sql: true);
+
+    [Fact]
+    public async Task Bulk_cycle_binds_closing_marks_to_the_session_journal()
+    {
+        await using var f = await AiRiskExecutionTests.Fixture();
+        var inference = new AiDecisionPipelineTests.Inference();
+        var policy = new AiRiskOptions { MinimumConfidence = .65m, MaxOpenPositions = 1000,
+            MaxPositionExposurePercent = .002m, MaxCashAllocationPerTradePercent = .001m,
+            SplitCashAcrossOpenSlots = true };
+        await using var services = Services(f, inference, policy: policy);
+        var settings = Settings();
+        settings["AiTradingCycle:RiskPolicy"] = "daily-bulk-v1";
+        settings["AiTradingCycle:MarketUniverse"] = "true";
+        settings["AiTradingCycle:ClosingMarksSha256"] = new string('a', 64);
+        Assert.Equal(0, await AiTradingCycleCommand.RunAsync(services, settings, new StringWriter()));
+
+        using var journal = JsonDocument.Parse(File.ReadAllText(Path.Combine(root, "state", "session-2026-10-02.json")));
+        Assert.Equal(3, journal.RootElement.GetProperty("SchemaVersion").GetInt32());
+        Assert.Equal(new string('a', 64), journal.RootElement.GetProperty("ClosingMarksSha256").GetString());
+        var before = await f.StateAsync();
+        settings["AiTradingCycle:ClosingMarksSha256"] = new string('b', 64);
+        var output = new StringWriter();
+        Assert.Equal(1, await AiTradingCycleCommand.RunAsync(services, settings, output));
+        Assert.Contains("JOURNAL", output.ToString());
+        Assert.Equal(before, await f.StateAsync());
+        Assert.Equal(1, inference.Calls);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Diversified_market_cycle_fills_twenty_five_distinct_positions_with_own_signals(bool missingQuote)
+    {
+        await using var f = await AiRiskExecutionTests.Fixture();
+        f.ValuationMarket.Prices["LEGACYA"] = f.ValuationMarket.Prices["LEGACYB"] = 100m;
+        await f.ExecuteAsync("LEGACYA", quantity: 100m);
+        await f.ExecuteAsync("LEGACYB", quantity: 100m);
+        var symbols = Enumerable.Range(1, 23).Select(index => $"STOCK{index:D2}").Concat(["WEAK", "WAIT"]).ToArray();
+        foreach (var symbol in symbols)
+            f.ExecutionMarket.Prices[symbol] = f.ValuationMarket.Prices[symbol] = 100m;
+        var inference = new AiDecisionPipelineTests.Inference();
+        inference.Batch = inference.Batch with { Decisions = symbols.Select(symbol => symbol switch
+        {
+            "WEAK" => new AiInferenceSignal(symbol, AiTradingSignal.Buy, .64m),
+            "WAIT" => new AiInferenceSignal(symbol, AiTradingSignal.Hold, .99m),
+            _ => new AiInferenceSignal(symbol, AiTradingSignal.Buy, .65m)
+        }).ToArray() };
+        var settings = Settings();
+        settings["AiTradingCycle:RiskPolicy"] = "daily-diversified-v1";
+        settings["AiTradingCycle:MarketUniverse"] = "true";
+        settings["AiTrader:Risk:MinimumConfidence"] = "0.65";
+        settings["AiTrader:Risk:MaxPositionExposurePercent"] = "0.08";
+        settings["AiTrader:Risk:MaxCashAllocationPerTradePercent"] = "0.04";
+        settings["AiTrader:Risk:MaxOpenPositions"] = "25";
+        settings["AiTrader:Risk:SplitCashAcrossOpenSlots"] = "true";
+        var policy = settings.GetSection(AiRiskOptions.SectionName).Get<AiRiskOptions>()!;
+        await using var services = Services(f, inference, policy: policy, symbols: symbols);
+        await using var db = f.CreateDbContext();
+
+        if (missingQuote)
+        {
+            f.ExecutionMarket.Quote = (symbol, _) => symbol == symbols[0]
+                ? null : new(symbol, "USD", 100, null, null, null, AiCurrentPositionsFixture.Now);
+            var interrupted = new StringWriter();
+            Assert.Equal(1, await AiTradingCycleCommand.RunAsync(services, settings, interrupted));
+            Assert.Contains("EXECUTION", interrupted.ToString());
+            Assert.Equal(24, await db.AiTraderPositions.CountAsync());
+            f.ExecutionMarket.Quote = null;
+        }
+
+        var output = new StringWriter();
+        Assert.Equal(0, await AiTradingCycleCommand.RunAsync(services, settings, output));
+        using var result = JsonDocument.Parse(output.ToString());
+        Assert.Equal(23, result.RootElement.GetProperty("executed").GetInt32());
+        Assert.Equal(1, result.RootElement.GetProperty("rejected").GetInt32());
+        Assert.Equal(1, result.RootElement.GetProperty("hold").GetInt32());
+        var holdings = await db.AiTraderPositions.Select(position => position.Symbol).OrderBy(symbol => symbol).ToArrayAsync();
+        Assert.Equal(symbols.Take(23).Concat(["LEGACYA", "LEGACYB"]).Order(), holdings);
+        Assert.InRange((await db.AiTraderPortfolios.SingleAsync()).CashBalance, 0m, .01m);
+        Assert.Equal(0, await AiTradingCycleCommand.RunAsync(services, settings, new StringWriter()));
+        Assert.Equal(1, inference.Calls);
+        Assert.Equal(25, await db.AiTrades.CountAsync());
+        var risk = new AiRiskManager(services.GetRequiredService<IAiTraderPortfolioService>(), Options.Create(policy));
+        var refused = await risk.EvaluateAsync(new("EXTRA", AiTradingSignal.Buy, .99m, 100m));
+        Assert.Equal(AiRiskRejectionReason.MaxPositionsReached, refused.RejectionReason);
+    }
+
+    private async Task AssertNamedPolicyAsync(bool sql)
+    {
+        await using var f = await AiRiskExecutionTests.Fixture(sql: sql);
+        var inference = new AiDecisionPipelineTests.Inference();
+        inference.Batch = inference.Batch with { Decisions = [
+            new("AAPL", AiTradingSignal.Buy, .67m),
+            new("MSFT", AiTradingSignal.Sell, .80m),
+            new("NVDA", AiTradingSignal.Hold, .80m)] };
+        await using var services = Services(f, inference, policy: new AiRiskOptions { MinimumConfidence = .65m });
+        var settings = Settings();
+        if (sql)
+        {
+            await using var context = f.CreateDbContext();
+            settings["AiTradingCycle:ExpectedDatabase"] = context.Database.GetDbConnection().Database;
+        }
+        settings["AiTradingCycle:RiskPolicy"] = "daily-multi-asset-v1";
+        Assert.Equal(0, await AiTradingCycleCommand.RunAsync(services, settings, new StringWriter()));
+        await using var reader = f.CreateDbContext();
+        Assert.Single(await reader.AiTrades.ToArrayAsync());
+        var journalPath = Directory.GetFiles(Path.Combine(root, "state"), "session-*.json").Single();
+        using var journal = JsonDocument.Parse(File.ReadAllText(journalPath));
+        Assert.Equal(2, journal.RootElement.GetProperty("SchemaVersion").GetInt32());
+        Assert.Equal("daily-multi-asset-v1", journal.RootElement.GetProperty("RiskPolicy").GetString());
+        var before = await f.StateAsync();
+        Assert.Equal(0, await AiTradingCycleCommand.RunAsync(services, settings, new StringWriter()));
+        Assert.Equal(before, await f.StateAsync());
+        settings["AiTradingCycle:RiskPolicy"] = null;
+        await using var legacy = Services(f, inference);
+        var output = new StringWriter();
+        Assert.Equal(1, await AiTradingCycleCommand.RunAsync(legacy, settings, output));
+        Assert.Contains("JOURNAL", output.ToString());
+        Assert.Equal(before, await f.StateAsync());
+        Assert.Equal(1, inference.Calls);
+    }
+
+    [Theory]
+    [InlineData(null, .65)]
+    [InlineData("unknown", .65)]
+    [InlineData("daily-multi-asset-v1", .64)]
+    [InlineData("daily-multi-asset-v1", .70)]
+    public async Task Unmatched_risk_policy_blocks_before_inference(string? profile, double confidence)
+    {
+        await using var f = await AiRiskExecutionTests.Fixture();
+        var inference = new AiDecisionPipelineTests.Inference();
+        await using var services = Services(f, inference, policy: new AiRiskOptions { MinimumConfidence = (decimal)confidence });
+        var settings = Settings();
+        settings["AiTradingCycle:RiskPolicy"] = profile;
+        var before = await f.StateAsync();
+        var output = new StringWriter();
+        Assert.Equal(1, await AiTradingCycleCommand.RunAsync(services, settings, output));
+        Assert.Contains("POLICY", output.ToString());
+        Assert.Equal(0, inference.Calls);
+        Assert.Equal(before, await f.StateAsync());
+    }
+
+    [Theory]
+    [InlineData("exposure")]
+    [InlineData("allocation")]
+    [InlineData("positions")]
+    [InlineData("short")]
+    public async Task Named_policy_rejects_changed_portfolio_limits(string changed)
+    {
+        await using var f = await AiRiskExecutionTests.Fixture();
+        var inference = new AiDecisionPipelineTests.Inference();
+        var policy = new AiRiskOptions { MinimumConfidence = .65m };
+        if (changed == "exposure") policy.MaxPositionExposurePercent = .21m;
+        if (changed == "allocation") policy.MaxCashAllocationPerTradePercent = .11m;
+        if (changed == "positions") policy.MaxOpenPositions = 11;
+        if (changed == "short") policy.AllowShortSelling = true;
+        await using var services = Services(f, inference, policy: policy);
+        var settings = Settings();
+        settings["AiTradingCycle:RiskPolicy"] = "daily-multi-asset-v1";
+        var before = await f.StateAsync();
+        var output = new StringWriter();
+        Assert.Equal(1, await AiTradingCycleCommand.RunAsync(services, settings, output));
+        Assert.Contains("POLICY", output.ToString());
+        Assert.Equal(0, inference.Calls);
+        Assert.Equal(before, await f.StateAsync());
+    }
+
+    [Theory]
+    [InlineData("0.65", false)]
+    [InlineData("0.70", true)]
+    public async Task Explicit_baseline_wins_over_conflicting_layered_configuration(string confidence, bool ready)
+    {
+        var prefix = "STOCKLAB_POLICY_TEST_" + Guid.NewGuid().ToString("N") + "_";
+        try
+        {
+            Environment.SetEnvironmentVariable(prefix + "AiTradingCycle__RiskPolicy", "daily-multi-asset-v1");
+            Environment.SetEnvironmentVariable(prefix + "AiTrader__Risk__MinimumConfidence", confidence);
+            var settings = new ConfigurationBuilder().AddInMemoryCollection(Settings().AsEnumerable())
+                .AddEnvironmentVariables(prefix).AddCommandLine(["--AiTradingCycle:RiskPolicy=baseline-v1"]).Build();
+            settings["AiTradingCycle:CheckOnly"] = "true";
+            var policy = new AiRiskOptions();
+            settings.GetSection(AiRiskOptions.SectionName).Bind(policy);
+            await using var f = await AiRiskExecutionTests.Fixture();
+            var inference = new AiDecisionPipelineTests.Inference();
+            await using var services = Services(f, inference, policy: policy);
+            var output = new StringWriter();
+            Assert.Equal(ready ? 0 : 1, await AiTradingCycleCommand.RunAsync(services, settings, output));
+            Assert.Contains(ready ? "READY" : "POLICY", output.ToString());
+            Assert.Equal(0, inference.Calls);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(prefix + "AiTradingCycle__RiskPolicy", null);
+            Environment.SetEnvironmentVariable(prefix + "AiTrader__Risk__MinimumConfidence", null);
+        }
+    }
+
+    [LocalDbFact]
+    [Trait("Category", "SqlServer")]
+    public async Task Actual_entry_does_not_inherit_named_policy_when_command_line_does_not_opt_in()
+    {
+        await using var f = await AiRiskExecutionTests.Fixture(sql: true);
+        await using var db = f.CreateDbContext();
+        foreach (var confidence in new[] { "0.65", "0.70" })
+        {
+            var start = new ProcessStartInfo("dotnet") { WorkingDirectory = AppContext.BaseDirectory,
+                UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
+            start.Environment["ASPNETCORE_ENVIRONMENT"] = "Development";
+            start.Environment["DOTNET_ENVIRONMENT"] = "Development";
+            start.Environment["AiTradingCycle__RiskPolicy"] = "daily-multi-asset-v1";
+            start.Environment["AiTrader__Risk__MinimumConfidence"] = confidence;
+            foreach (var argument in new[] { typeof(AiTradingCycleCommand).Assembly.Location, "--run-ai-trader-cycle",
+                "--ConnectionStrings:StockLab=" + db.Database.GetConnectionString(),
+                "--AiTradingCycle:ExpectedDatabase=" + db.Database.GetDbConnection().Database,
+                "--AiTradingCycle:CheckOnly=true", "--MarketData:Provider=TwelveData",
+                "--AiTraderMetadata:RegistryPath=" + Path.Combine(root, "PRIVATE_MISSING_REGISTRY.json") })
+                start.ArgumentList.Add(argument);
+            using var process = Process.Start(start)!;
+            var stdout = process.StandardOutput.ReadToEndAsync();
+            var stderr = process.StandardError.ReadToEndAsync();
+            try
+            {
+                await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(60));
+                var output = await stdout + await stderr;
+                Assert.Equal(1, process.ExitCode);
+                using var result = JsonDocument.Parse(output);
+                Assert.Equal(confidence == "0.65" ? "POLICY" : "MODEL", result.RootElement.GetProperty("stage").GetString());
+                Assert.DoesNotContain("PRIVATE_MISSING", output);
+            }
+            finally
+            {
+                if (!process.HasExited) { process.Kill(entireProcessTree: true); await process.WaitForExitAsync(); }
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Fresh_scope_cannot_take_over_matching_durable_decisions(bool completed)
+    {
+        await using var f = await AiRiskExecutionTests.Fixture();
+        var inference = new AiDecisionPipelineTests.Inference();
+        inference.Batch = inference.Batch with { Decisions = [
+            new("AAPL", AiTradingSignal.Buy, completed ? .90m : .67m),
+            new("MSFT", AiTradingSignal.Sell, .80m), new("NVDA", AiTradingSignal.Hold, .80m)] };
+        await using var original = Services(f, inference, risk: completed ? null : new UnavailableExecution());
+        var settings = Settings();
+        Assert.Equal(completed ? 0 : 1, await AiTradingCycleCommand.RunAsync(original, settings, new StringWriter()));
+        var before = await f.StateAsync();
+        var other = Path.Combine(root, "other-state");
+        settings["AiTradingCycle:StateDirectory"] = other;
+        settings["AiTradingCycle:RiskPolicy"] = "daily-multi-asset-v1";
+        await using var candidate = Services(f, inference, policy: new AiRiskOptions { MinimumConfidence = .65m });
+        var output = new StringWriter();
+        Assert.Equal(1, await AiTradingCycleCommand.RunAsync(candidate, settings, output));
+        Assert.Contains("JOURNAL", output.ToString());
+        Assert.Equal(before, await f.StateAsync());
+        Assert.Equal(1, inference.Calls);
+        if (Directory.Exists(other)) Assert.Empty(Directory.GetFiles(other, "session-*.json"));
     }
 
     [Theory]
@@ -313,7 +627,7 @@ public sealed class AiTradingCycleCommandTests : IDisposable
 
     private static ServiceProvider Services(AiCurrentPositionsFixture f, IAiDecisionInferenceProvider inference,
         IAiRiskExecutionService? risk = null, IAiTraderValuationHistoryService? valuation = null, AiRiskOptions? policy = null,
-        TimeProvider? clock = null, DateOnly? quoteSession = null)
+        TimeProvider? clock = null, DateOnly? quoteSession = null, string[]? symbols = null)
     {
         clock ??= new AiCurrentPositionsFixture.Clock();
         f.ExecutionMarket.Prices["MSFT"] = 100m;
@@ -326,7 +640,7 @@ public sealed class AiTradingCycleCommandTests : IDisposable
         services.AddSingleton(inference);
         services.AddSingleton<IOptions<AiRiskOptions>>(Options.Create(policy ?? new AiRiskOptions()));
         services.AddSingleton<IOptions<AiDecisionPipelineOptions>>(Options.Create(new AiDecisionPipelineOptions {
-            Symbols = ["AAPL", "MSFT", "NVDA"] }));
+            Symbols = symbols ?? ["AAPL", "MSFT", "NVDA"] }));
         services.AddSingleton<IAiModelCatalogReadService>(new Catalog());
         services.AddScoped<IAiDecisionHistoryService, AiDecisionHistoryService>();
         services.AddScoped<IAiDecisionOutcomeReadService, AiDecisionOutcomeReadService>();
@@ -360,6 +674,12 @@ public sealed class AiTradingCycleCommandTests : IDisposable
             if (!interrupted && result.Status == "EXECUTED") { interrupted = true; throw new IOException("private interrupted response"); }
             return result;
         }
+    }
+
+    private sealed class UnavailableExecution : IAiRiskExecutionService
+    {
+        public Task<AiRiskExecutionResult> ExecuteAsync(Guid id, CancellationToken token = default)
+            => Task.FromException<AiRiskExecutionResult>(new IOException("test-only interruption before execution"));
     }
 
     private sealed class InterruptAfterCapture(IAiTraderValuationHistoryService inner) : IAiTraderValuationHistoryService

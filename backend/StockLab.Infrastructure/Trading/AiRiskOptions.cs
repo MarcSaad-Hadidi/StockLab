@@ -9,6 +9,7 @@ public sealed class AiRiskOptions
     public decimal MaxPositionExposurePercent { get; set; } = 0.20m;
     public int MaxOpenPositions { get; set; } = 10;
     public decimal MaxCashAllocationPerTradePercent { get; set; } = 0.10m;
+    public bool SplitCashAcrossOpenSlots { get; set; }
     public bool AllowShortSelling { get; set; }
 
     public bool IsValid() => MinimumConfidence is >= 0m and <= 1m

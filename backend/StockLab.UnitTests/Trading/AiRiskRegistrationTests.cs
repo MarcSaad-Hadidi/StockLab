@@ -1,8 +1,10 @@
+using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Options;
 using StockLab.Application.Interfaces;
+using StockLab.Infrastructure.MarketData;
 using StockLab.Infrastructure.Trading;
 
 namespace StockLab.UnitTests.Trading;
@@ -54,5 +56,28 @@ public sealed class AiRiskRegistrationTests
     {
         var parameters = Assert.Single(typeof(AiRiskManager).GetConstructors()).GetParameters();
         Assert.Equal([typeof(IAiTraderPortfolioService), typeof(IOptions<AiRiskOptions>)], parameters.Select(p => p.ParameterType));
+    }
+
+    [Theory]
+    [InlineData(false, 3)]
+    [InlineData(true, 1)]
+    public async Task Only_the_diversified_child_shares_completed_execution_and_valuation_quotes(bool reuseCycleQuotes, int calls)
+    {
+        var terminal = new AiCurrentPositionsFixture.Market();
+        var deduplicated = new DeduplicatingMarketDataProvider(terminal);
+        using var cache = new MemoryCache(new MemoryCacheOptions());
+        using var services = new ServiceCollection()
+            .AddSingleton(deduplicated)
+            .AddSingleton<IMarketDataProvider>(new CachingMarketDataProvider(deduplicated, cache,
+                Options.Create(new MarketDataCacheOptions { QuoteTtl = TimeSpan.FromMinutes(10) })))
+            .AddAiTradeExecution(reuseCycleQuotes)
+            .BuildServiceProvider();
+
+        await services.GetRequiredService<IMarketDataProvider>().GetQuoteAsync("AAPL");
+        var execution = services.GetRequiredKeyedService<IMarketDataProvider>("Execution");
+        await execution.GetQuoteAsync("AAPL");
+        await execution.GetQuoteAsync("AAPL");
+
+        Assert.Equal(calls, terminal.Calls.Count);
     }
 }

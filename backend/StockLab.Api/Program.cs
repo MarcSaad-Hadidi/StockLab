@@ -28,6 +28,12 @@ using StockLab.Infrastructure.AiTraderMetadata;
 using StockLab.Api.Operations;
 using StockLab.Api.Health;
 
+if (args.Any(argument => argument == "--diagnose-boosted" || argument.StartsWith("--diagnose-boosted=", StringComparison.Ordinal)))
+{
+    Environment.ExitCode = await BoostedDiagnosticCommand.RunAsync(args, Console.Out, Console.Error);
+    return;
+}
+
 var initializeAiTrader = args.Contains("--initialize-ai-trader", StringComparer.Ordinal);
 var checkAiTrader = args.Contains("--check-ai-trader", StringComparer.Ordinal);
 var runAiDecisions = args.Contains("--run-ai-decisions", StringComparer.Ordinal);
@@ -40,8 +46,14 @@ if (new[] { initializeAiTrader, checkAiTrader, runAiDecisions, executeAiDecision
     Environment.ExitCode = 1;
     return;
 }
-var builder = WebApplication.CreateBuilder(args.Where(argument =>
-    argument is not "--initialize-ai-trader" and not "--check-ai-trader" and not "--run-ai-decisions" and not "--execute-ai-decisions" and not "--capture-ai-performance" and not "--run-ai-trader-cycle").ToArray());
+var applicationArgs = args.Where(argument =>
+    argument is not "--initialize-ai-trader" and not "--check-ai-trader" and not "--run-ai-decisions" and not "--execute-ai-decisions" and not "--capture-ai-performance" and not "--run-ai-trader-cycle").ToArray();
+if (runAiTraderCycle) applicationArgs = ["--AiTradingCycle:RiskPolicy=baseline-v1", .. applicationArgs];
+var builder = WebApplication.CreateBuilder(applicationArgs);
+var cyclePolicy = builder.Configuration["AiTradingCycle:RiskPolicy"];
+var bulkCycle = runAiTraderCycle && cyclePolicy == AiTradingCycleJournal.DailyBulkPolicy;
+var diversifiedCycle = runAiTraderCycle
+    && cyclePolicy is AiTradingCycleJournal.DailyDiversifiedPolicy or AiTradingCycleJournal.DailyBulkPolicy;
 // Provider logs can reveal private database errors before the operator's sanitized catch runs.
 if (runAiDecisions || executeAiDecisions || captureAiPerformance || runAiTraderCycle) builder.Logging.ClearProviders();
 
@@ -103,7 +115,7 @@ builder.Services.AddPersonalPortfolioHistory(builder.Configuration);
 builder.Services.AddAiTraderPortfolio();
 builder.Services.AddAiCurrentPositions();
 builder.Services.AddAiRiskManager(builder.Configuration);
-builder.Services.AddAiTradeExecution();
+builder.Services.AddAiTradeExecution(reuseCycleQuotes: diversifiedCycle);
 builder.Services.AddAiDecisionHistory();
 builder.Services.Configure<AiDecisionPipelineOptions>(builder.Configuration.GetSection(AiDecisionPipelineOptions.SectionName));
 builder.Services.AddScoped<IAiDecisionInferenceProvider, PythonAiDecisionInferenceProvider>();
@@ -254,13 +266,25 @@ builder.Services.AddSingleton(services => new PortfolioPerformanceSource(
 if (runAiTraderCycle)
     builder.Services.AddKeyedSingleton<IMarketDataProvider>("Terminal", (provider, _) =>
         new AiTradingCycleMarketDataProvider(provider.GetRequiredService<TwelveDataProvider>(),
-            provider.GetRequiredService<TimeProvider>(), DateOnly.TryParseExact(builder.Configuration["AiTradingCycle:DecisionDate"],
+            provider.GetRequiredService<TimeProvider>(), DateOnly.TryParseExact(builder.Configuration[
+                builder.Configuration.GetValue<bool>("AiTradingCycle:MarketUniverse")
+                    ? "AiTradingCycle:PreparedUtcDate" : "AiTradingCycle:DecisionDate"],
                 "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None,
                 out var cycleSession) ? cycleSession : null));
 builder.Services.AddOptions<MarketDataRateLimitOptions>()
     .Bind(builder.Configuration.GetSection(MarketDataRateLimitOptions.SectionName))
     .Validate(options => options.IsValid(), MarketDataRateLimitOptions.ValidationMessage)
     .ValidateOnStart();
+if (diversifiedCycle)
+{
+    builder.Services.PostConfigure<MarketDataCacheOptions>(options => options.QuoteTtl = TimeSpan.FromMinutes(10));
+    builder.Services.PostConfigure<MarketDataRateLimitOptions>(options =>
+    {
+        options.PermitLimit = 1;
+        options.Window = TimeSpan.FromSeconds(10);
+        options.QueueLimit = 1;
+    });
+}
 builder.Services.AddSingleton<System.Threading.RateLimiting.RateLimiter>(services =>
     services.GetRequiredService<Microsoft.Extensions.Options.IOptions<MarketDataRateLimitOptions>>().Value.CreateLimiter());
 builder.Services.AddSingleton<RateLimitedMarketDataProvider>(services => new RateLimitedMarketDataProvider(
@@ -273,6 +297,12 @@ builder.Services.AddSingleton<IMarketDataProvider>(services => new CachingMarket
     services.GetRequiredService<DeduplicatingMarketDataProvider>(),
     services.GetRequiredKeyedService<Microsoft.Extensions.Caching.Memory.IMemoryCache>("MarketData"),
     services.GetRequiredService<Microsoft.Extensions.Options.IOptions<MarketDataCacheOptions>>()));
+if (bulkCycle && !builder.Configuration.GetValue<bool>("AiTradingCycle:CheckOnly"))
+    builder.Services.AddKeyedSingleton<IMarketDataProvider>(AiClosingMarksProvider.ServiceKey, (services, _) =>
+        new AiClosingMarksProvider(services.GetRequiredService<IMarketDataProvider>(),
+            services.GetRequiredService<TimeProvider>(), builder.Configuration["AiTradingCycle:ClosingMarksPath"]!,
+            builder.Configuration["AiTradingCycle:ClosingMarksSha256"]!,
+            DateOnly.ParseExact(builder.Configuration["AiTradingCycle:DecisionDate"]!, "yyyy-MM-dd", CultureInfo.InvariantCulture)));
 builder.Services.AddOptions<AlphaVantageOptions>().Bind(builder.Configuration.GetSection("AlphaVantage"))
     .Validate(o => o.IsValid(), "Invalid Alpha Vantage budget, timeout or cache TTL.").ValidateOnStart();
 builder.Services.AddSingleton(TimeProvider.System);

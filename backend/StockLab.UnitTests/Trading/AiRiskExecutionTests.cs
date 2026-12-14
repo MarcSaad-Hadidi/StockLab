@@ -1,4 +1,6 @@
 using System.Data.Common;
+using System.Security.Cryptography;
+using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Options;
@@ -14,6 +16,60 @@ namespace StockLab.UnitTests.Trading;
 
 public sealed class AiRiskExecutionTests
 {
+    [Fact]
+    public async Task Bulk_marks_fill_and_value_the_thousandth_holding_without_requoting_the_portfolio()
+    {
+        await using var f = await Fixture();
+        var existing = Enumerable.Range(1, 999).Select(index => $"HELD{index:D4}").ToArray();
+        await using (var seed = f.CreateDbContext())
+        {
+            var portfolio = await seed.AiTraderPortfolios.SingleAsync();
+            portfolio.CashBalance -= existing.Length * 10m;
+            seed.AiTraderPositions.AddRange(existing.Select(symbol => new AiTraderPosition
+            {
+                Id = Guid.NewGuid(), AiTraderPortfolioId = portfolio.Id, Symbol = symbol,
+                Quantity = .1m, AverageCost = 100m, CreatedAtUtc = AiCurrentPositionsFixture.Now.UtcDateTime,
+                UpdatedAtUtc = AiCurrentPositionsFixture.Now.UtcDateTime
+            }));
+            await seed.SaveChangesAsync();
+        }
+
+        var clock = new AiCurrentPositionsFixture.Clock();
+        var session = new DateOnly(2026, 10, 2);
+        var mark = new { price = 100m, as_of_utc = new DateTimeOffset(2026, 10, 2, 20, 0, 0, TimeSpan.Zero) };
+        var marks = existing.Append("AAPL").ToDictionary(symbol => symbol, _ => mark);
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(new { session, marks });
+        var path = Path.GetTempFileName();
+        try
+        {
+            await File.WriteAllBytesAsync(path, bytes);
+            var digest = Convert.ToHexStringLower(SHA256.HashData(bytes));
+            Assert.Throws<InvalidOperationException>(() => new AiClosingMarksProvider(
+                f.ExecutionMarket, clock, path, new string('0', 64), session));
+            var provider = new AiClosingMarksProvider(f.ExecutionMarket, clock, path, digest, session);
+            var portfolio = new AiTraderPortfolioService(f, f.ValuationMarket, clock, provider);
+            var policy = new AiRiskOptions { MinimumConfidence = .65m, MaxOpenPositions = 1000,
+                MaxCashAllocationPerTradePercent = .001m, MaxPositionExposurePercent = .002m, SplitCashAcrossOpenSlots = true };
+            var options = Options.Create(policy);
+            var service = Service(f, policy, risk: new AiRiskManager(portfolio, options),
+                execution: new AiPaperTradingEngine(f, f.ExecutionMarket, options, clock, provider));
+
+            Assert.Equal("EXECUTED", (await service.ExecuteAsync((await Record(f, AiTradingSignal.Buy, .65m)).Id)).Status);
+            f.ExecutionMarket.Prices["MSFT"] = 100m;
+            var refused = await service.ExecuteAsync((await Record(f, AiTradingSignal.Buy, symbol: "MSFT")).Id);
+            Assert.Equal("MaxPositionsReached", refused.FailureCode);
+            Assert.Equal(["AAPL", "AAPL", "MSFT"], f.ExecutionMarket.Calls);
+
+            var observation = await new AiTraderValuationHistoryService(f, portfolio).CaptureCurrentAsync(Guid.NewGuid());
+            Assert.Equal(1000, observation.QuoteObservations.Count);
+            var fromWebsite = await new AiTraderPortfolioService(f, f.ValuationMarket, clock).GetSnapshotAsync();
+            Assert.Equal(1000, fromWebsite.Positions.Count);
+            Assert.Equal(100000m, fromWebsite.TotalValue);
+            Assert.Empty(f.ValuationMarket.Calls);
+        }
+        finally { File.Delete(path); }
+    }
+
     [Fact]
     public async Task Buy_and_sell_use_real_risk_and_engine_without_touching_user_portfolios()
     {
