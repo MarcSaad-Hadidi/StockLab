@@ -58,10 +58,13 @@ public sealed partial class UserLoginApiTests
             });
         using var config = await fixture.Client.GetAsync("/api/auth/google/config?origin=https%3A%2F%2Ffrontend.example.test");
         Assert.Equal(HttpStatusCode.OK, config.StatusCode);
+        Assert.Equal("{\"enabled\":false}", await config.Content.ReadAsStringAsync());
         using var exchange = await GooglePost(fixture, "exchange", new { code = "code", language = "en" });
         Assert.Equal(HttpStatusCode.ServiceUnavailable, exchange.StatusCode);
+        await AssertGoogleError(exchange, "google_unavailable");
         using var link = await GooglePost(fixture, "link", new { linkToken = new string('a', 64), password = "password", language = "en" });
         Assert.Equal(HttpStatusCode.ServiceUnavailable, link.StatusCode);
+        await AssertGoogleError(link, "google_unavailable");
     }
 
     [Fact]
